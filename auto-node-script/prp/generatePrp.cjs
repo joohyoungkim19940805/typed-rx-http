@@ -1,0 +1,144 @@
+#!/usr/bin/env node
+const fs = require("fs");
+const path = require("path");
+const http = require("http");
+const https = require("https");
+const { generatePrpServices } = require("./generatePrpXxxService.cjs");
+
+const DEFAULT_OPTIONS = {
+	hostname: "localhost",
+	port: 8123,
+	path: "/for-local/get-prp",
+	method: "GET",
+	headers: { Accept: "text/event-stream" },
+	serviceDir: "./src/handler/service",
+	prpFile: "./prp.json",
+	typesDir: "./src/handler/service/@types",
+	typesFile: "./src/handler/service/@types/PrpApiTypes.ts",
+	browserClientFile: "./src/handler/service/@prp/browser.ts",
+	nodeClientFile: "./src/handler/service/@prp/node.ts",
+	generateClientConfig: true,
+	reconnectDelayMs: 10_000,
+	generateServices: true,
+	keepAlive: true,
+	log: console,
+};
+function mergeOptions(options = {}) { return { ...DEFAULT_OPTIONS, ...options, headers: { ...DEFAULT_OPTIONS.headers, ...(options.headers || {}) } }; }
+function ensureDirSync(dir) { if (!fs.existsSync(dir)) fs.mkdirSync(dir, { recursive: true }); }
+function isObject(v) { return v !== null && typeof v === "object" && !Array.isArray(v); }
+function getRefName(ref) { return ref ? ref.split("/").pop() : null; }
+function resolveRef(ref, data) { if (!ref?.startsWith("#/")) return null; return ref.slice(2).split("/").reduce((v, token) => v?.[token.replace(/~1/g,"/").replace(/~0/g,"~")], data); }
+function pascal(v) { return String(v || "").replace(/([a-z0-9])([A-Z])/g,"$1 $2").split(/[^A-Za-z0-9]+/).filter(Boolean).map((x)=>x[0].toUpperCase()+x.slice(1).toLowerCase()).join("") || "Value"; }
+function getJavaSimple(javaType) { return javaType ? String(javaType).split(".").pop().split("$").map(pascal).join("") : null; }
+function createSchemaNameMap(schemas) {
+	const map = new Map(), used = new Set();
+	for (const [name, schema] of Object.entries(schemas)) {
+		if (schema?.["x-typescriptType"]) continue;
+		let base = getJavaSimple(schema?.["x-javaType"]) || pascal(name);
+		let final = base, n = 2;
+		while (used.has(final)) final = `${base}${n++}`;
+		map.set(name, final); used.add(final);
+	}
+	return map;
+}
+function propertyKey(v) { return /^[A-Za-z_$][A-Za-z0-9_$]*$/.test(v) ? v : JSON.stringify(v); }
+function schemaToType(schema, ctx) {
+	if (!schema) return "unknown";
+	if (schema["x-typescriptType"]) return schema["x-typescriptType"];
+	if (schema.$ref) { const n=getRefName(schema.$ref); const target=resolveRef(schema.$ref,ctx.data); return target?.["x-typescriptType"] || ctx.names.get(n) || pascal(n); }
+	if (Array.isArray(schema.oneOf)) return schema.oneOf.map((x)=>schemaToType(x,ctx)).join(" | ") || "unknown";
+	if (Array.isArray(schema.anyOf)) return schema.anyOf.map((x)=>schemaToType(x,ctx)).join(" | ") || "unknown";
+	if (Array.isArray(schema.allOf)) return schema.allOf.map((x)=>schemaToType(x,ctx)).join(" & ") || "unknown";
+	if (Array.isArray(schema.enum)) return schema.enum.map(JSON.stringify).join(" | ") || "string";
+	if (schema.type === "null") return "void";
+	if (schema.type === "string") return schema.format === "binary" ? "Uint8Array" : "string";
+	if (schema.type === "integer" || schema.type === "number") return "number";
+	if (schema.type === "boolean") return "boolean";
+	if (schema.type === "array") return `${schemaToType(schema.items || {},ctx)}[]`;
+	if (schema.additionalProperties === true) return "Record<string, unknown>";
+	if (isObject(schema.additionalProperties)) return `Record<string, ${schemaToType(schema.additionalProperties,ctx)}>`;
+	if (schema.type === "object" || schema.properties) {
+		const entries=Object.entries(schema.properties || {});
+		if (!entries.length) return "Record<string, never>";
+		return `{ ${entries.map(([k,v])=>`${propertyKey(k)}${Array.isArray(schema.required)&&schema.required.includes(k)?"":"?"}: ${schemaToType(v,ctx)};`).join(" ")} }`;
+	}
+	return "unknown";
+}
+function interfaceCode(name, schema, ctx) {
+	const typeName=ctx.names.get(name); if (!typeName) return null;
+	const lines=[]; if (schema["x-javaType"]) lines.push(`/** Java type: ${String(schema["x-javaType"]).replace(/\*\//g,"* /")} */`);
+	lines.push(`export interface ${typeName} {`);
+	for (const [k,v] of Object.entries(schema.properties || {})) lines.push(`\t${propertyKey(k)}${Array.isArray(schema.required)&&schema.required.includes(k)?"":"?"}: ${schemaToType(v,ctx)};`);
+	lines.push("}"); return lines.join("\n");
+}
+function operationName(op) { return `${pascal(op.controllerSimpleName || op.controller || "Api")}${pascal(op.method)}${pascal(op.interaction)}Operation`; }
+function operationKey(op) { return `${op.route}#${op.interaction}`; }
+function generatePrpTypes(data, sourceName = "prp.json") {
+	if (!data || data.prp == null || !Array.isArray(data.operations)) throw new Error("Invalid PRP contract. Missing prp/operations fields.");
+	const schemas=data.components?.schemas || {}; const ctx={data,names:createSchemaNameMap(schemas)}; const lines=[];
+	lines.push("/* eslint-disable */", "/**", ` * This file was generated from ${sourceName}.`, " * Do not edit this file manually.", " */", "");
+	lines.push("import type { PrpOperationRequest as BasePrpOperationRequest, PrpOperationResponse as BasePrpOperationResponse } from '@byeolnaerim/typed-rx-http/prp';", "");
+	for (const [name,schema] of Object.entries(schemas)) { const code=interfaceCode(name,schema,ctx); if (code) lines.push(code,""); }
+	const operations=data.operations;
+	const supportedInteractions = new Set(["REQUEST_RESPONSE", "FIRE_AND_FORGET", "REQUEST_STREAM", "REQUEST_CHANNEL", "DATAGRAM"]);
+	const seenOperationKeys = new Set();
+	for (const op of operations) {
+		if (!op || typeof op.route !== "string" || !op.route.trim()) throw new Error("Invalid PRP operation route.");
+		if (!supportedInteractions.has(op.interaction)) throw new Error(`Unsupported PRP interaction: ${op.interaction}`);
+		const key = operationKey(op);
+		if (seenOperationKeys.has(key)) throw new Error(`Duplicate PRP operation: ${key}`);
+		seenOperationKeys.add(key);
+	}
+	lines.push("export interface PrpOperations {");
+	for (const op of operations) {
+		lines.push(`\t${JSON.stringify(operationKey(op))}: {`);
+		lines.push(`\t\troute: ${JSON.stringify(op.route)};`);
+		lines.push(`\t\tinteraction: ${JSON.stringify(op.interaction)};`);
+		lines.push(`\t\trequest: ${schemaToType(op.request,ctx)};`);
+		lines.push(`\t\tresponse: ${schemaToType(op.response,ctx)};`);
+		lines.push("\t};");
+	}
+	lines.push("}", "");
+	lines.push("export type PrpOperationKey = keyof PrpOperations;", "export type PrpOperationRequest<TKey extends PrpOperationKey> = BasePrpOperationRequest<PrpOperations, PrpOperations[TKey]['route'], PrpOperations[TKey]['interaction']>;", "export type PrpOperationResponse<TKey extends PrpOperationKey> = BasePrpOperationResponse<PrpOperations, PrpOperations[TKey]['route'], PrpOperations[TKey]['interaction']>;", "");
+	const datagrams=[...new Set(operations.filter((op)=>op.interaction==="DATAGRAM").map((op)=>op.route))].sort();
+	lines.push(`export const PRP_DATAGRAM_ROUTES = ${JSON.stringify(datagrams)} as const;`, "");
+	return lines.join("\n");
+}
+function relativeTypeImport(fromFile, typesFile) {
+	const rel=path.relative(path.dirname(path.resolve(fromFile)), path.resolve(typesFile)).replace(/\\/g,"/").replace(/\.d\.ts$/i,"").replace(/\.ts$/i,"");
+	return rel.startsWith(".") ? rel : `./${rel}`;
+}
+function generateBrowserClientConfig(typesFile,browserClientFile) {
+	const typesImport=relativeTypeImport(browserClientFile,typesFile);
+	return `// This file is auto-generated by typed-rx-http PRP generator. Do not edit.\n\nimport { configureDefaultPrpBrowser, type PrpBrowserOptions } from '@byeolnaerim/typed-rx-http/prp/browser';\nimport { PRP_DATAGRAM_ROUTES, type PrpOperations } from '${typesImport}';\n\nexport type GeneratedPrpBrowserOptions = Omit<PrpBrowserOptions, 'datagramRoutes'> & {\n\tadditionalDatagramRoutes?: readonly string[];\n};\n\nexport const configurePrpBrowser = (options: GeneratedPrpBrowserOptions) => {\n\tconst { additionalDatagramRoutes = [], ...connection } = options;\n\treturn configureDefaultPrpBrowser<PrpOperations>({\n\t\t...connection,\n\t\tdatagramRoutes: [...new Set([...PRP_DATAGRAM_ROUTES, ...additionalDatagramRoutes])],\n\t});\n};\n`;
+}
+function generateNodeClientConfig(typesFile,nodeClientFile) {
+	const typesImport=relativeTypeImport(nodeClientFile,typesFile);
+	return `// This file is auto-generated by typed-rx-http PRP generator. Do not edit.\n\nimport { configureDefaultPrpNode, type PrpNodeOptions } from '@byeolnaerim/typed-rx-http/prp/node';\nimport { PRP_DATAGRAM_ROUTES, type PrpOperations } from '${typesImport}';\n\nexport type GeneratedPrpNodeOptions = Omit<PrpNodeOptions, 'datagramRoutes'> & {\n\tadditionalDatagramRoutes?: readonly string[];\n};\n\nexport const configurePrpNode = (options: GeneratedPrpNodeOptions) => {\n\tconst { additionalDatagramRoutes = [], ...connection } = options;\n\treturn configureDefaultPrpNode<PrpOperations>({\n\t\t...connection,\n\t\tdatagramRoutes: [...new Set([...PRP_DATAGRAM_ROUTES, ...additionalDatagramRoutes])],\n\t});\n};\n`;
+}
+function writeIfChanged(file,content) { const prev=fs.existsSync(file)?fs.readFileSync(file,"utf8"):null; if(prev===content)return false; fs.writeFileSync(file,content,"utf8"); return true; }
+function handlePrpData(data, raw={}) {
+	const o=mergeOptions(raw); ensureDirSync(path.dirname(o.prpFile)); ensureDirSync(o.typesDir); ensureDirSync(o.serviceDir);
+	const types=generatePrpTypes(data,o.prpFile);
+	fs.writeFileSync(o.prpFile,JSON.stringify(data,null,2),"utf8");
+	if(writeIfChanged(o.typesFile,types)) o.log.log?.(`Generated PRP TypeScript types: ${o.typesFile}`);
+	if(o.generateClientConfig) {
+		ensureDirSync(path.dirname(o.browserClientFile)); ensureDirSync(path.dirname(o.nodeClientFile));
+		if(writeIfChanged(o.browserClientFile,generateBrowserClientConfig(o.typesFile,o.browserClientFile))) o.log.log?.(`Generated PRP browser config: ${o.browserClientFile}`);
+		if(writeIfChanged(o.nodeClientFile,generateNodeClientConfig(o.typesFile,o.nodeClientFile))) o.log.log?.(`Generated PRP node config: ${o.nodeClientFile}`);
+	}
+	if(o.generateServices) generatePrpServices({prpData:data,serviceDir:o.serviceDir,typesDir:o.typesDir,typesFile:o.typesFile,log:o.log});
+}
+function requestOptions(o, headers={}) { return {hostname:o.hostname,port:o.port,path:o.path,method:o.method,headers:{...o.headers,...headers}}; }
+function requestJsonOnce(raw={}) { const o=mergeOptions(raw); const lib=o.protocol==="https:"||o.https?https:http; return new Promise((resolve,reject)=>{ const req=lib.request(requestOptions(o,{Accept:"application/json"}),res=>{let body="";res.setEncoding("utf8");res.on("data",c=>body+=c);res.on("end",()=>{if(res.statusCode<200||res.statusCode>=300)return reject(new Error(`HTTP ${res.statusCode}: ${body}`));try{resolve(JSON.parse(body));}catch(e){reject(e);}});});req.on("error",reject);req.end();}); }
+async function generatePrpFromHttp(raw={}) { const o=mergeOptions(raw); const data=await requestJsonOnce(o); handlePrpData(data,o); return data; }
+function generatePrpFromFile(raw={}) { const o=mergeOptions(raw); const file=o.inputFile||o.prpFile; const data=JSON.parse(fs.readFileSync(file,"utf8")); handlePrpData(data,o); return data; }
+function parseSse(event,log=console){let data="";for(const line of event.split("\n"))if(line.startsWith("data:"))data+=line.slice(5).trim();if(!data)return null;try{return JSON.parse(data);}catch(e){log.error?.("Failed to parse PRP EventStream JSON:",e.message);return null;}}
+function connectToPrpEventStream(raw={}) {
+	const o=mergeOptions(raw); let buffer="",timer=null,req=null,closed=false;
+	const schedule=()=>{if(closed||timer)return;timer=setTimeout(()=>{timer=null;connect();},o.reconnectDelayMs);};
+	const connect=()=>{const lib=o.protocol==="https:"||o.https?https:http;o.log.log?.("Attempting to connect to PRP EventStream...");req=lib.request(requestOptions(o),res=>{if(res.statusCode!==200){o.log.error?.(`Failed to connect: ${res.statusCode}`);schedule();return;}o.log.log?.("Connected to PRP EventStream.");buffer="";res.setEncoding("utf8");res.on("data",chunk=>{buffer+=chunk;let i=buffer.indexOf("\n\n");while(i!==-1){const event=buffer.slice(0,i);buffer=buffer.slice(i+2);const data=parseSse(event,o.log);if(data)try{handlePrpData(data,o);}catch(e){o.log.error?.("Failed to process PRP JSON:",e.message);}i=buffer.indexOf("\n\n");}});res.on("end",schedule);res.on("close",schedule);res.on("error",schedule);});req.on("error",schedule);req.end();};
+	connect(); const keep=o.keepAlive?setInterval(()=>{},1000):null; return {close(){closed=true;if(timer)clearTimeout(timer);if(keep)clearInterval(keep);req?.destroy?.();}};
+}
+if(require.main===module){const mode=process.argv.includes("--http")?"http":process.argv.includes("--file")?"file":"event-stream";if(mode==="http")generatePrpFromHttp().catch(e=>{console.error(e);process.exit(1);});else if(mode==="file"){try{generatePrpFromFile();}catch(e){console.error(e);process.exit(1);}}else connectToPrpEventStream();}
+module.exports={DEFAULT_OPTIONS,mergeOptions,generatePrpTypes,generateBrowserClientConfig,generateNodeClientConfig,handlePrpData,requestJsonOnce,generatePrpFromHttp,generatePrpFromFile,connectToPrpEventStream,generatePrpServices};

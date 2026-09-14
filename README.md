@@ -58,7 +58,7 @@ import {
 Install RSocket peer packages only in projects that use this entrypoint.
 
 ```bash
-npm i rsocket-core rsocket-types rsocket-websocket-client
+npm i buffer rsocket-core rsocket-types rsocket-websocket-client
 ```
 
 ```ts
@@ -76,6 +76,24 @@ api.stream<Notification>("notification.stream").subscribe((notification) => {
 ```
 
 > Do not import `@byeolnaerim/typed-rx-http/rsocket` in projects that do not use RSocket.
+
+---
+
+### PRP adapter + generation (optional)
+
+Applications using PRP do not need to install or import `pure-reactive-protocol` directly. It is a regular dependency of `typed-rx-http`, while generated services hide `RpcPeer`, `DatagramPeer`, and transport setup.
+
+```ts
+// Browser / Next.js Client Component
+import { configurePrpBrowser } from '@/handler/service/@prp/browser';
+configurePrpBrowser({ url: 'https://api.example.com/prp/native', transport: 'auto' });
+
+// Use only generated services afterwards
+import { get } from '@/handler/service/CountryPrpService';
+get({ body: { countryId: 'KR' } }).subscribe(console.log);
+```
+
+For Node runtimes use the generated `@prp/node` helper. The existing `/rsocket` runtime and `asyncapi-rsocket` generator remain unchanged for backwards compatibility. See `PRP.md` for details.
 
 ---
 

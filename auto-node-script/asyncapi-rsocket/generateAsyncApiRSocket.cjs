@@ -4,19 +4,8 @@ const fs = require("fs");
 const path = require("path");
 const { generateAsyncApiRSocketServices } = require("./generateAsyncApiRSocketXxxService.cjs");
 
-const MAX_EVENT_BUFFER_BYTES = 10 * 1024 * 1024;
-const MAX_HTTP_RESPONSE_BYTES = 25 * 1024 * 1024;
-
-const ASYNCAPI_OUTPUT_PATH_OPTIONS = [
-	"serviceDir",
-	"asyncApiRSocketFile",
-	"typesDir",
-	"typesFile",
-	"commonRSocketServiceFile",
-];
-
 const SERVICE_DIR = "./src/handler/service";
-const ASYNC_API_RSOCKET_FILE = "./asyncapi-rsocket.json"; // 저장할 AsyncAPI RSocket 파일 경로
+const ASYNC_API_RSOCKET_FILE = "./asyncapi-rosket.json"; // 저장할 AsyncAPI RSocket 파일 경로
 const TYPES_DIR = "./src/handler/service/@types";
 const TYPES_FILE = TYPES_DIR + "/AsyncApiTypes.ts";
 const COMMON_RSOCKET_SERVICE_FILE = SERVICE_DIR + "/rsoketCommonService.ts";
@@ -56,17 +45,29 @@ const PRIMITIVE_JAVA_TYPE_MAP = {
 	"java.math.BigInteger": "number",
 };
 
+// 디렉토리가 없으면 생성
+if (!fs.existsSync(TYPES_DIR)) {
+	fs.mkdirSync(TYPES_DIR, { recursive: true });
+}
+
+if (!fs.existsSync(SERVICE_DIR)) {
+	fs.mkdirSync(SERVICE_DIR, { recursive: true });
+}
 
 // 서버와 연결 설정
 const options = {
 	hostname: "localhost", // 서버 주소
 	port: 8123, // 서버 포트
-	path: "/for-local/get-asyncapi-rsocket", // EventStream 경로
+	path: "/for-local/get-asyncapi-rosket", // EventStream 경로
 	method: "GET",
 	headers: {
 		Accept: "text/event-stream",
 	},
 };
+
+// 이벤트 버퍼
+let eventBuffer = "";
+let reconnectTimeout = null;
 
 function isObject(value) {
 	return value !== null && typeof value === "object" && !Array.isArray(value);
@@ -485,13 +486,13 @@ function generateAsyncApiTypes(asyncapiData, sourceName = ASYNC_API_RSOCKET_FILE
 const DEFAULT_OPTIONS = {
 	hostname: "localhost",
 	port: 8123,
-	path: "/for-local/get-asyncapi-rsocket",
+	path: "/for-local/get-asyncapi-rosket",
 	method: "GET",
 	headers: {
 		Accept: "text/event-stream",
 	},
 	serviceDir: "./src/handler/service",
-	asyncApiRSocketFile: "./asyncapi-rsocket.json",
+	asyncApiRSocketFile: "./asyncapi-rosket.json",
 	typesDir: "./src/handler/service/@types",
 	typesFile: "./src/handler/service/@types/AsyncApiTypes.ts",
 	commonRSocketServiceFile: "./src/handler/service/rsoketCommonService.ts",
@@ -501,25 +502,8 @@ const DEFAULT_OPTIONS = {
 	log: console,
 };
 
-function assertProjectOutputPath(filePath, optionName) {
-	if (typeof filePath !== "string" || filePath.trim().length === 0) {
-		throw new Error(`${optionName} must be a non-empty path.`);
-	}
-
-	const projectRoot = path.resolve(process.cwd());
-	const resolvedPath = path.resolve(projectRoot, filePath);
-	const relativePath = path.relative(projectRoot, resolvedPath);
-	if (
-		relativePath === ".." ||
-		relativePath.startsWith(`..${path.sep}`) ||
-		path.isAbsolute(relativePath)
-	) {
-		throw new Error(`${optionName} must stay inside the current project directory.`);
-	}
-}
-
 function mergeOptions(options = {}) {
-	const merged = {
+	return {
 		...DEFAULT_OPTIONS,
 		...options,
 		headers: {
@@ -527,12 +511,6 @@ function mergeOptions(options = {}) {
 			...(options.headers || {}),
 		},
 	};
-
-	ASYNCAPI_OUTPUT_PATH_OPTIONS.forEach((optionName) => {
-		assertProjectOutputPath(merged[optionName], optionName);
-	});
-
-	return merged;
 }
 
 function ensureDirSync(dirPath) {
@@ -602,24 +580,17 @@ function parseServerSentEvent(event, log = console) {
 	try {
 		return JSON.parse(data);
 	} catch (err) {
-		log.error?.(
-			"Failed to parse JSON data:",
-			err.message,
-			`(payload length: ${Buffer.byteLength(data, "utf8")} bytes)`,
-		);
+		log.error?.("Failed to parse JSON data:", err.message, "\nRaw Data:", data);
 		return null;
 	}
 }
+
 
 function parseJsonResponseText(text, log = console) {
 	try {
 		return JSON.parse(text);
 	} catch (err) {
-		log.error?.(
-			"Failed to parse JSON response:",
-			err.message,
-			`(payload length: ${Buffer.byteLength(text, "utf8")} bytes)`,
-		);
+		log.error?.("Failed to parse JSON response:", err.message, "\nRaw Data:", text);
 		return null;
 	}
 }
@@ -646,26 +617,11 @@ function requestJsonOnce(rawOptions = {}) {
 			createRequestOptions(options, { Accept: "application/json" }),
 			(res) => {
 				let body = "";
-				let bodyBytes = 0;
-				let responseTooLarge = false;
 				res.setEncoding("utf8");
 				res.on("data", (chunk) => {
-					if (responseTooLarge) {
-						return;
-					}
-					bodyBytes += Buffer.byteLength(chunk, "utf8");
-					if (bodyBytes > MAX_HTTP_RESPONSE_BYTES) {
-						responseTooLarge = true;
-						reject(new Error(`HTTP response exceeded ${MAX_HTTP_RESPONSE_BYTES} bytes.`));
-						res.destroy();
-						return;
-					}
 					body += chunk;
 				});
 				res.on("end", () => {
-					if (responseTooLarge) {
-						return;
-					}
 					if (res.statusCode < 200 || res.statusCode >= 300) {
 						reject(new Error(`HTTP ${res.statusCode}: ${body}`));
 						return;
@@ -751,9 +707,7 @@ function connectToAsyncApiRSocketEventStream(rawOptions = {}) {
 	function connect() {
 		options.log.log?.("Attempting to connect to AsyncAPI RSocket EventStream...");
 
-		const requestLib = options.protocol === "https:" || options.https ? https : http;
-
-		req = requestLib.request(
+		req = http.request(
 			createRequestOptions(options),
 			(res) => {
 				if (res.statusCode !== 200) {
@@ -768,13 +722,6 @@ function connectToAsyncApiRSocketEventStream(rawOptions = {}) {
 
 				res.on("data", (chunk) => {
 					eventBuffer += chunk;
-					if (Buffer.byteLength(eventBuffer, "utf8") > MAX_EVENT_BUFFER_BYTES) {
-						options.log.error?.(`AsyncAPI RSocket EventStream buffer exceeded ${MAX_EVENT_BUFFER_BYTES} bytes.`);
-						eventBuffer = "";
-						res.destroy();
-						scheduleReconnect();
-						return;
-					}
 					let boundary = eventBuffer.indexOf("\n\n");
 					while (boundary !== -1) {
 						const event = eventBuffer.slice(0, boundary);

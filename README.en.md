@@ -22,6 +22,8 @@
 npm i @byeolnaerim/typed-rx-http rxjs
 ```
 
+---
+
 ## Entry points
 
 ### Core (framework-agnostic)
@@ -56,7 +58,7 @@ import {
 Install RSocket peer packages only in projects that use this entrypoint.
 
 ```bash
-npm i rsocket-core rsocket-types rsocket-websocket-client
+npm i buffer rsocket-core rsocket-types rsocket-websocket-client
 ```
 
 ```ts
@@ -74,6 +76,24 @@ api.stream<Notification>("notification.stream").subscribe((notification) => {
 ```
 
 > Do not import `@byeolnaerim/typed-rx-http/rsocket` in projects that do not use RSocket.
+
+---
+
+### PRP adapter + generation (optional)
+
+Applications using PRP do not need to install or import `pure-reactive-protocol` directly. It is a regular dependency of `typed-rx-http`, while generated services hide `RpcPeer`, `DatagramPeer`, and transport setup.
+
+```ts
+// Browser / Next.js Client Component
+import { configurePrpBrowser } from '@/handler/service/@prp/browser';
+configurePrpBrowser({ url: 'https://api.example.com/prp/native', transport: 'auto' });
+
+// Use only generated services afterwards
+import { get } from '@/handler/service/CountryPrpService';
+get({ body: { countryId: 'KR' } }).subscribe(console.log);
+```
+
+For Node runtimes use the generated `@prp/node` helper. The existing `/rsocket` runtime and `asyncapi-rsocket` generator remain unchanged for backwards compatibility. See `PRP.md` for details.
 
 ---
 
@@ -634,93 +654,3 @@ Options:
 - SSE uses `EventSource`.
 
 Most modern browsers and Next.js runtimes provide these. For custom Node runtimes, polyfills may be required.
-
-
----
-
-## Auto Node Script: OpenAPI/Swagger code generation (optional)
-
-This package also ships Node scripts that generate TypeScript types and service files from an OpenAPI/Swagger JSON document. These scripts are **optional**.
-
-Regular users of `@byeolnaerim/typed-rx-http`, `/next`, or `/rsocket` do not need to run these scripts and do not need to install `openapi-typescript`.
-
-```ts
-import {
-	connectToSwaggerEventStream,
-	generateSwaggerFromHttp,
-	generateSwaggerFromFile,
-} from "@byeolnaerim/typed-rx-http/auto-node-script/openapi";
-```
-
-### Dependency isolation
-
-OpenAPI type generation requires the `openapi-typescript` CLI. However, this package does **not** include `openapi-typescript` in its regular `dependencies`.
-
-The `@byeolnaerim/typed-rx-http` library itself uses TypeScript 6.0.3 in `devDependencies.typescript`. The core `typed-rx-http`, `/next`, and `/rsocket` entry points, as well as the library build, keep using that TypeScript 6.0.3 setup.
-
-However, `openapi-typescript` may still require a specific TypeScript 5.x version. For that reason, only the OpenAPI auto node script runs `openapi-typescript` together with `typescript@5.9.3` in a separate temporary npx execution environment. This does not change the library's `devDependencies.typescript` 6.0.3 and does not use the `typescript` or `openapi-typescript` version installed in the user's project.
-
-By default, the auto script builds and runs this command only during OpenAPI generation:
-
-```bash
-npx -y -p openapi-typescript@latest -p typescript@5.9.3 openapi-typescript swagger.json --output ./src/handler/service/@types/ApiTypes.d.ts
-```
-
-So the usage itself does not change. You call the same auto node script as before, and only the OpenAPI type generation step uses the isolated TypeScript 5.9.3 environment. Users who do not use the auto script are not tied to `openapi-typescript` or TypeScript 5.9.3 at all.
-
-You can pin the package versions used by the isolated command.
-
-```ts
-generateSwaggerFromFile({
-	inputFile: "./swagger.json",
-	openApiTypescriptPackage: "openapi-typescript@7.0.0",
-	openApiTypescriptTypescriptPackage: "typescript@5.9.3",
-});
-```
-
-### Generated files
-
-The default setup generates these files:
-
-```txt
-swagger.json
-src/handler/service/@types/ApiTypes.d.ts
-src/handler/service/auto/*Service.ts
-src/handler/service/@types/auto/*Types.ts
-src/handler/service/apiUnionArrays.ts
-```
-
-`apiUnionArrays.ts` generates readonly constant arrays from OpenAPI schema enums and from `query`, `path`, `header`, and `cookie` parameter enums. It also handles `items.enum` for array query parameters.
-
-### Watch an EventStream
-
-```ts
-connectToSwaggerEventStream({
-	hostname: "localhost",
-	port: 8788,
-	path: "/oauth2/for-local/get-swagger",
-	serviceDir: "./src/handler/service",
-	typesDir: "./src/handler/service/@types",
-	commonServiceFile: "./src/handler/service/rxjsHttpService.ts",
-});
-```
-
-### One-shot HTTP request
-
-```ts
-await generateSwaggerFromHttp({
-	hostname: "localhost",
-	port: 8788,
-	path: "/oauth2/for-local/get-swagger",
-});
-```
-
-### Generate from a local file
-
-```ts
-generateSwaggerFromFile({
-	inputFile: "./swagger.json",
-});
-```
-
----

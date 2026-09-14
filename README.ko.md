@@ -22,6 +22,8 @@ TypeScript용 **RxJS 기반 타입 세이프 HTTP 클라이언트** + (선택) N
 npm i @byeolnaerim/typed-rx-http rxjs
 ```
 
+---
+
 ## 엔트리포인트
 
 ### Core (프레임워크 독립)
@@ -56,7 +58,7 @@ import {
 RSocket을 쓰는 프로젝트에서만 peer 패키지를 설치하세요.
 
 ```bash
-npm i rsocket-core rsocket-types rsocket-websocket-client
+npm i buffer rsocket-core rsocket-types rsocket-websocket-client
 ```
 
 ```ts
@@ -74,6 +76,24 @@ api.stream<Notification>("notification.stream").subscribe((notification) => {
 ```
 
 > RSocket을 사용하지 않는 프로젝트에서는 `/rsocket`을 import하지 마세요.
+
+---
+
+### PRP 어댑터 + 자동생성 (선택)
+
+PRP를 사용할 때 애플리케이션이 `pure-reactive-protocol`을 직접 설치하거나 `RpcPeer`/`DatagramPeer`를 다룰 필요는 없습니다. `pure-reactive-protocol`은 `typed-rx-http`의 일반 dependency로 함께 설치됩니다.
+
+```ts
+// 브라우저 / Next.js Client Component
+import { configurePrpBrowser } from '@/handler/service/@prp/browser';
+configurePrpBrowser({ url: 'https://api.example.com/prp/native', transport: 'auto' });
+
+// 이후에는 생성 서비스만 사용
+import { get } from '@/handler/service/CountryPrpService';
+get({ body: { countryId: 'KR' } }).subscribe(console.log);
+```
+
+Node 런타임은 생성된 `@prp/node` helper를 사용합니다. 기존 `/rsocket` 및 `asyncapi-rsocket` 자동생성기는 하위 호환성을 위해 그대로 유지됩니다. 자세한 내용은 `PRP.md`를 참고하세요.
 
 ---
 
@@ -638,93 +658,3 @@ export const callApiServerCache = <
 - SSE는 `EventSource` 필요
 
 대부분의 최신 브라우저와 Next.js 런타임에서는 기본 제공됩니다. 커스텀 Node 런타임에서는 폴리필이 필요할 수 있습니다.
-
-
----
-
-## Auto Node Script: OpenAPI/Swagger 코드 생성(선택)
-
-이 패키지는 런타임 HTTP 클라이언트와 별도로, OpenAPI/Swagger JSON에서 타입/서비스 코드를 생성하는 Node 스크립트를 함께 제공합니다. 이 스크립트는 **선택 기능**입니다.
-
-일반적인 `@byeolnaerim/typed-rx-http`, `/next`, `/rsocket` 사용자는 이 스크립트를 실행하지 않아도 되며, `openapi-typescript`를 설치할 필요도 없습니다.
-
-```ts
-import {
-	connectToSwaggerEventStream,
-	generateSwaggerFromHttp,
-	generateSwaggerFromFile,
-} from "@byeolnaerim/typed-rx-http/auto-node-script/openapi";
-```
-
-### 의존성 격리
-
-OpenAPI 타입 생성에는 `openapi-typescript` CLI가 필요합니다. 하지만 이 패키지는 `openapi-typescript`를 일반 `dependencies`에 넣지 않습니다.
-
-`@byeolnaerim/typed-rx-http` 라이브러리 자체는 `devDependencies.typescript`로 TypeScript 6.0.3을 사용합니다. `typed-rx-http`, `/next`, `/rsocket` 엔트리포인트와 라이브러리 빌드는 이 TypeScript 6.0.3 기준을 유지합니다.
-
-다만 `openapi-typescript`는 아직 특정 TypeScript 5.x 버전을 요구할 수 있으므로, OpenAPI auto node script만 별도의 npx 임시 실행 환경에서 `openapi-typescript`와 `typescript@5.9.3`을 같이 실행합니다. 이 임시 실행 환경은 라이브러리의 `devDependencies.typescript` 6.0.3을 바꾸지 않고, 사용자의 프로젝트에 설치된 `typescript`나 `openapi-typescript` 버전도 사용하지 않습니다.
-
-기본값은 auto script 실행 시점에만 아래 명령을 생성해서 실행하는 것입니다.
-
-```bash
-npx -y -p openapi-typescript@latest -p typescript@5.9.3 openapi-typescript swagger.json --output ./src/handler/service/@types/ApiTypes.d.ts
-```
-
-따라서 사용법 자체는 바뀌지 않습니다. 기존처럼 auto node script를 호출하면 되고, OpenAPI 타입 생성 단계에서만 격리된 TypeScript 5.9.3 환경이 사용됩니다. auto script를 쓰지 않는 사용자는 `openapi-typescript`나 TypeScript 5.9.3에 전혀 묶이지 않습니다.
-
-필요하면 기본 명령에 사용되는 패키지 버전만 고정할 수 있습니다.
-
-```ts
-generateSwaggerFromFile({
-	inputFile: "./swagger.json",
-	openApiTypescriptPackage: "openapi-typescript@7.0.0",
-	openApiTypescriptTypescriptPackage: "typescript@5.9.3",
-});
-```
-
-### 생성되는 파일
-
-기본 설정은 아래 파일들을 생성합니다.
-
-```txt
-swagger.json
-src/handler/service/@types/ApiTypes.d.ts
-src/handler/service/auto/*Service.ts
-src/handler/service/@types/auto/*Types.ts
-src/handler/service/apiUnionArrays.ts
-```
-
-`apiUnionArrays.ts`는 OpenAPI schema enum뿐 아니라 `query`, `path`, `header`, `cookie` parameter enum도 상수 배열로 생성합니다. 배열 query parameter의 `items.enum`도 처리합니다.
-
-### EventStream 감시
-
-```ts
-connectToSwaggerEventStream({
-	hostname: "localhost",
-	port: 8788,
-	path: "/oauth2/for-local/get-swagger",
-	serviceDir: "./src/handler/service",
-	typesDir: "./src/handler/service/@types",
-	commonServiceFile: "./src/handler/service/rxjsHttpService.ts",
-});
-```
-
-### HTTP 1회 요청
-
-```ts
-await generateSwaggerFromHttp({
-	hostname: "localhost",
-	port: 8788,
-	path: "/oauth2/for-local/get-swagger",
-});
-```
-
-### 로컬 파일에서 생성
-
-```ts
-generateSwaggerFromFile({
-	inputFile: "./swagger.json",
-});
-```
-
----

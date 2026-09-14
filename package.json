@@ -1,7 +1,7 @@
 {
 	"name": "@byeolnaerim/typed-rx-http",
-	"version": "0.0.7",
-	"description": "Typed RxJS-based HTTP client with optional Next.js and RSocket adapters",
+	"version": "0.0.4",
+	"description": "Typed RxJS-based HTTP client with optional Next.js, RSocket, and PRP adapters",
 	"keywords": [
 		"rxjs",
 		"http",
@@ -11,7 +11,10 @@
 		"nextjs",
 		"rsocket",
 		"websocket",
-		"reactive-streams"
+		"reactive-streams",
+		"prp",
+		"webtransport",
+		"quic"
 	],
 	"license": "Apache-2.0",
 	"author": "Joohyoung Kim (@oozu1994)",
@@ -72,11 +75,42 @@
 			"import": "./auto-node-script/asyncapi-rsocket/generateAsyncApiRSocketXxxService.mjs",
 			"require": "./auto-node-script/asyncapi-rsocket/generateAsyncApiRSocketXxxService.cjs",
 			"default": "./auto-node-script/asyncapi-rsocket/generateAsyncApiRSocketXxxService.mjs"
+		},
+		"./prp": {
+			"types": "./dist/prp.d.ts",
+			"import": "./dist/prp.js",
+			"require": "./dist/prp.cjs"
+		},
+		"./prp/browser": {
+			"types": "./dist/prp-browser.d.ts",
+			"import": "./dist/prp-browser.js",
+			"require": "./dist/prp-browser.cjs"
+		},
+		"./prp/node": {
+			"types": "./dist/prp-node.d.ts",
+			"import": "./dist/prp-node.js",
+			"require": "./dist/prp-node.cjs"
+		},
+		"./auto-node-script/prp": {
+			"import": "./auto-node-script/prp/index.mjs",
+			"require": "./auto-node-script/prp/index.cjs",
+			"default": "./auto-node-script/prp/index.mjs"
+		},
+		"./auto-node-script/prp/generatePrp": {
+			"import": "./auto-node-script/prp/generatePrp.mjs",
+			"require": "./auto-node-script/prp/generatePrp.cjs",
+			"default": "./auto-node-script/prp/generatePrp.mjs"
+		},
+		"./auto-node-script/prp/generatePrpXxxService": {
+			"import": "./auto-node-script/prp/generatePrpXxxService.mjs",
+			"require": "./auto-node-script/prp/generatePrpXxxService.cjs",
+			"default": "./auto-node-script/prp/generatePrpXxxService.mjs"
 		}
 	},
 	"files": [
 		"dist",
-		"auto-node-script"
+		"auto-node-script",
+		"PRP.md"
 	],
 	"scripts": {
 		"build": "tsup",
@@ -84,12 +118,14 @@
 		"prepack": "npm run build"
 	},
 	"dependencies": {
-		"rxjs": ">=7"
+		"rxjs": ">=7",
+		"@byeolnaerim/pure-reactive-protocol": "^0.0.1-alpha1"
 	},
 	"devDependencies": {
 		"next": "^16.1.6",
 		"tsup": "^8.5.1",
-		"typescript": "6.0.3",
+		"typescript": "5.9.3",
+		"buffer": "^6.0.3",
 		"rxjs": "^7.8.2",
 		"rsocket-core": "^0.0.29-alpha.0",
 		"rsocket-types": "^0.0.29-alpha.0",
@@ -97,6 +133,9 @@
 	},
 	"peerDependenciesMeta": {
 		"next": {
+			"optional": true
+		},
+		"buffer": {
 			"optional": true
 		},
 		"rsocket-core": {
@@ -110,12 +149,14 @@
 		}
 	},
 	"peerDependencies": {
+		"buffer": "^6.0.3",
 		"rsocket-core": "^0.0.29-alpha.0",
 		"rsocket-types": "^0.0.29-alpha.0",
 		"rsocket-websocket-client": "^0.0.29-alpha.0"
 	},
 	"bin": {
 		"typed-rx-http-openapi-watch": "./auto-node-script/openapi/generateSwagger.cjs",
-		"typed-rx-http-rsocket-watch": "./auto-node-script/asyncapi-rsocket/generateAsyncApiRSocket.cjs"
+		"typed-rx-http-rsocket-watch": "./auto-node-script/asyncapi-rsocket/generateAsyncApiRSocket.cjs",
+		"typed-rx-http-prp-watch": "./auto-node-script/prp/generatePrp.cjs"
 	}
 }

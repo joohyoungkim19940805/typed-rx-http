@@ -1,5 +1,7 @@
 /// <reference path="./rsocket-shims.d.ts" />
+import { Buffer } from "buffer";
 import {
+	BufferEncoders,
 	IdentitySerializer,
 	MESSAGE_RSOCKET_AUTHENTICATION,
 	MESSAGE_RSOCKET_COMPOSITE_METADATA,
@@ -14,10 +16,8 @@ import { Observable } from "rxjs";
 
 export type RSocketConnectionStatus = "CONNECTED" | "CONNECTING" | "CLOSED";
 
-export type RSocketBuffer = Uint8Array;
-
 export interface RSocketJsonCodec {
-	encode(data?: unknown): RSocketBuffer;
+	encode(data?: unknown): Buffer;
 	decode(raw: unknown): unknown;
 }
 
@@ -36,9 +36,9 @@ export interface RSocketReconnectOptions extends RSocketConnectOptions {
 	jitter?: number;
 }
 
-export interface RSocketPayload<Data = RSocketBuffer> {
+export interface RSocketPayload<Data = Buffer> {
 	data: Data;
-	metadata?: RSocketBuffer;
+	metadata?: Buffer;
 }
 
 export interface RSocketSubscription {
@@ -46,7 +46,7 @@ export interface RSocketSubscription {
 	cancel(): void;
 }
 
-export interface ReactiveSocketLike<Data = RSocketBuffer> {
+export interface ReactiveSocketLike<Data = Buffer> {
 	requestStream(payload: RSocketPayload<Data>): {
 		subscribe(observer: {
 			onComplete?: () => void;
@@ -162,87 +162,17 @@ export type RSocketRequestArgs<
 			? [data?: RSocketOperationRequest<Operations, TRoute>]
 			: [data: RSocketOperationRequest<Operations, TRoute>];
 
-const textEncoder = new TextEncoder();
-const textDecoder = new TextDecoder();
-
-const toUint8Array = (raw: unknown): Uint8Array => {
-	if (raw instanceof ArrayBuffer) return new Uint8Array(raw);
-	if (ArrayBuffer.isView(raw)) {
-		return new Uint8Array(raw.buffer, raw.byteOffset, raw.byteLength);
-	}
-	throw new TypeError(
-		"RSocket binary value must be an ArrayBuffer or ArrayBufferView.",
-	);
-};
-
-const binaryEncoder = {
-	byteLength(value: unknown): number {
-		return toUint8Array(value).byteLength;
-	},
-	encode(
-		value: unknown,
-		buffer: Uint8Array,
-		start: number,
-		end: number,
-	): number {
-		buffer.set(toUint8Array(value).subarray(0, end - start), start);
-		return end;
-	},
-	decode(buffer: unknown, start: number, end: number): RSocketBuffer {
-		return toUint8Array(buffer).slice(start, end);
-	},
-};
-
-const utf8Encoder = {
-	byteLength(value: unknown): number {
-		if (typeof value !== "string") {
-			throw new TypeError("RSocket UTF-8 value must be a string.");
-		}
-		return textEncoder.encode(value).byteLength;
-	},
-	encode(
-		value: unknown,
-		buffer: Uint8Array,
-		start: number,
-		end: number,
-	): number {
-		if (typeof value !== "string") {
-			throw new TypeError("RSocket UTF-8 value must be a string.");
-		}
-		buffer.set(textEncoder.encode(value).subarray(0, end - start), start);
-		return end;
-	},
-	decode(buffer: unknown, start: number, end: number): string {
-		return textDecoder.decode(toUint8Array(buffer).subarray(start, end));
-	},
-};
-
-const rSocketEncoders = {
-	data: binaryEncoder,
-	dataMimeType: utf8Encoder,
-	message: utf8Encoder,
-	metadata: binaryEncoder,
-	metadataMimeType: utf8Encoder,
-	resumeToken: binaryEncoder,
-};
-
-const emptyRSocketBuffer = (): RSocketBuffer => new Uint8Array(0);
-
-const encodeRSocketBuffer = (value: string): RSocketBuffer =>
-	textEncoder.encode(value);
-
 export const defaultRSocketJsonCodec: RSocketJsonCodec = {
 	encode(data?: unknown) {
-		if (data == null) return emptyRSocketBuffer();
-		if (typeof data === "string") return encodeRSocketBuffer(data);
-		return encodeRSocketBuffer(JSON.stringify(data));
+		if (data == null) return Buffer.alloc(0);
+		if (typeof data === "string") return Buffer.from(data, "utf8");
+		return Buffer.from(JSON.stringify(data), "utf8");
 	},
 	decode(raw: unknown) {
 		if (!raw) return null;
-		if (raw instanceof ArrayBuffer || ArrayBuffer.isView(raw)) {
-			const buffer = toUint8Array(raw);
-			if (buffer.length === 0) return null;
-			const text = textDecoder.decode(buffer);
+		if (Buffer.isBuffer(raw)) {
+			if (raw.length === 0) return null;
+			const text = raw.toString("utf8");
 			try {
 				const parsed = JSON.parse(text);
 				if (typeof parsed !== "string") return parsed;
@@ -259,18 +189,16 @@ export const defaultRSocketJsonCodec: RSocketJsonCodec = {
 	},
 };
 
-const createAuthSetupMetadata = (
-	jwt?: string,
-): RSocketBuffer | undefined => {
+const createAuthSetupMetadata = (jwt?: string): Buffer | undefined => {
 	if (!jwt) return undefined;
 	return encodeCompositeMetadata([
 		[MESSAGE_RSOCKET_AUTHENTICATION, encodeBearerAuthMetadata(jwt)],
-	]) as RSocketBuffer;
+	]);
 };
 
 export const connectRSocket = async (
 	options: RSocketConnectOptions,
-): Promise<ReactiveSocketLike<RSocketBuffer>> => {
+): Promise<ReactiveSocketLike<Buffer>> => {
 	const client = new RSocketClient({
 		setup: {
 			keepAlive: options.keepAlive ?? 30_000,
@@ -278,10 +206,9 @@ export const connectRSocket = async (
 			dataMimeType: options.dataMimeType ?? "application/json",
 			metadataMimeType: MESSAGE_RSOCKET_COMPOSITE_METADATA.string,
 			payload: {
-				data: emptyRSocketBuffer(),
+				data: Buffer.alloc(0),
 				metadata:
-					createAuthSetupMetadata(options.jwt) ??
-					emptyRSocketBuffer(),
+					createAuthSetupMetadata(options.jwt) ?? Buffer.alloc(0),
 			},
 		},
 		serializers: {
@@ -290,31 +217,27 @@ export const connectRSocket = async (
 		},
 		transport: new RSocketWebSocketClient(
 			{ url: options.url },
-			rSocketEncoders,
+			BufferEncoders,
 		),
 	});
 
-	return await new Promise<ReactiveSocketLike<RSocketBuffer>>(
-		(resolve, reject) => {
-			client.connect().subscribe({
-				onComplete: (rs: ReactiveSocketLike<RSocketBuffer>) =>
-					resolve(rs),
-				onError: reject,
-				onSubscribe: () => {},
-			});
-		},
-	);
+	return await new Promise<ReactiveSocketLike<Buffer>>((resolve, reject) => {
+		client.connect().subscribe({
+			onComplete: (rs: ReactiveSocketLike<Buffer>) => resolve(rs),
+			onError: reject,
+			onSubscribe: () => {},
+		});
+	});
 };
 
 export class RSocketReconnect {
-	private rsocket: ReactiveSocketLike<RSocketBuffer> | null = null;
+	private rsocket: ReactiveSocketLike<Buffer> | null = null;
 	private status: RSocketConnectionStatus = "CLOSED";
 	private retry = 0;
 	private manuallyClosed = false;
 	private reconnectTimer: ReturnType<typeof setTimeout> | null = null;
-	private connectingPromise: Promise<
-		ReactiveSocketLike<RSocketBuffer>
-	> | null = null;
+	private connectingPromise: Promise<ReactiveSocketLike<Buffer>> | null =
+		null;
 
 	private readonly maxRetry: number;
 	private readonly baseDelay: number;
@@ -332,7 +255,7 @@ export class RSocketReconnect {
 		return this.status;
 	}
 
-	async get(): Promise<ReactiveSocketLike<RSocketBuffer>> {
+	async get(): Promise<ReactiveSocketLike<Buffer>> {
 		this.manuallyClosed = false;
 		if (this.rsocket) return this.rsocket;
 		return this.connect();
@@ -346,9 +269,7 @@ export class RSocketReconnect {
 		return base + Math.floor(Math.random() * this.jitter);
 	}
 
-	private async connect(): Promise<
-		ReactiveSocketLike<RSocketBuffer>
-	> {
+	private async connect(): Promise<ReactiveSocketLike<Buffer>> {
 		if (this.rsocket) return this.rsocket;
 		if (this.connectingPromise) return this.connectingPromise;
 
@@ -451,8 +372,8 @@ export class RSocketApi<
 		this.maxRequest = options.maxRequest ?? 2_147_483_647;
 	}
 
-	private meta(route: string): RSocketBuffer {
-		const metadata: [any, RSocketBuffer][] = [];
+	private meta(route: string): Buffer {
+		const metadata: [any, Buffer][] = [];
 
 		if (this.jwt) {
 			metadata.push([
@@ -462,11 +383,11 @@ export class RSocketApi<
 		}
 
 		metadata.push([MESSAGE_RSOCKET_ROUTING, encodeRoute(route)]);
-		return encodeCompositeMetadata(metadata) as RSocketBuffer;
+		return encodeCompositeMetadata(metadata);
 	}
 
 	private async withSocket<T>(
-		fn: (rs: ReactiveSocketLike<RSocketBuffer>) => T,
+		fn: (rs: ReactiveSocketLike<Buffer>) => T,
 	): Promise<T> {
 		const rs = await this.connector.get();
 		return fn(rs);
@@ -492,7 +413,7 @@ export class RSocketApi<
 				flowable.subscribe({
 					onComplete: () => subscriber.complete(),
 					onError: (err: unknown) => subscriber.error(err),
-					onNext: (payload: RSocketPayload<RSocketBuffer>) => {
+					onNext: (payload: RSocketPayload<Buffer>) => {
 						subscriber.next(this.codec.decode(payload.data));
 					},
 					onSubscribe: (nextSubscription: RSocketSubscription) => {
@@ -524,9 +445,7 @@ export class RSocketApi<
 					data: this.codec.encode(data),
 					metadata: this.meta(route),
 				}).subscribe({
-					onComplete: (
-						payload: RSocketPayload<RSocketBuffer>,
-					) => {
+					onComplete: (payload: RSocketPayload<Buffer>) => {
 						subscriber.next(this.codec.decode(payload.data));
 						subscriber.complete();
 					},

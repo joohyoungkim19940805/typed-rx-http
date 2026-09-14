@@ -1,4 +1,5 @@
 declare module "rsocket-core" {
+	export const BufferEncoders: any;
 	export const IdentitySerializer: any;
 	export const MESSAGE_RSOCKET_AUTHENTICATION: any;
 	export const MESSAGE_RSOCKET_COMPOSITE_METADATA: any;
