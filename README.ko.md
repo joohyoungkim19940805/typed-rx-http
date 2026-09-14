@@ -85,12 +85,15 @@ PRP를 사용할 때 애플리케이션이 `pure-reactive-protocol`을 직접 �
 
 ```ts
 // 브라우저 / Next.js Client Component
-import { configurePrpBrowser } from '@/handler/service/@prp/browser';
-configurePrpBrowser({ url: 'https://api.example.com/prp/native', transport: 'auto' });
+import { configurePrpBrowser } from "@/handler/service/@prp/browser";
+configurePrpBrowser({
+	url: "https://api.example.com/prp/native",
+	transport: "auto",
+});
 
 // 이후에는 생성 서비스만 사용
-import { get } from '@/handler/service/CountryPrpService';
-get({ body: { countryId: 'KR' } }).subscribe(console.log);
+import { get } from "@/handler/service/CountryPrpService";
+get({ body: { countryId: "KR" } }).subscribe(console.log);
 ```
 
 Node 런타임은 생성된 `@prp/node` helper를 사용합니다. 기존 `/rsocket` 및 `asyncapi-rsocket` 자동생성기는 하위 호환성을 위해 그대로 유지됩니다. 자세한 내용은 `PRP.md`를 참고하세요.
@@ -658,3 +661,152 @@ export const callApiServerCache = <
 - SSE는 `EventSource` 필요
 
 대부분의 최신 브라우저와 Next.js 런타임에서는 기본 제공됩니다. 커스텀 Node 런타임에서는 폴리필이 필요할 수 있습니다.
+
+---
+
+## Auto Node Script: OpenAPI/Swagger 코드 생성(선택)
+
+이 패키지는 런타임 HTTP 클라이언트와 별도로, OpenAPI/Swagger JSON에서 타입/서비스 코드를 생성하는 Node 스크립트를 함께 제공합니다. 이 스크립트는 **선택 기능**입니다.
+
+일반적인 `@byeolnaerim/typed-rx-http`, `/next`, `/rsocket` 사용자는 이 스크립트를 실행하지 않아도 되며, `openapi-typescript`를 설치할 필요도 없습니다.
+
+```ts
+import {
+	connectToSwaggerEventStream,
+	generateSwaggerFromHttp,
+	generateSwaggerFromFile,
+} from "@byeolnaerim/typed-rx-http/auto-node-script/openapi";
+```
+
+### 의존성 격리
+
+OpenAPI 타입 생성에는 `openapi-typescript` CLI가 필요합니다. 하지만 이 패키지는 `openapi-typescript`를 일반 `dependencies`에 넣지 않습니다.
+
+`@byeolnaerim/typed-rx-http` 라이브러리 자체는 `devDependencies.typescript`로 TypeScript 6.0.3을 사용합니다. `typed-rx-http`, `/next`, `/rsocket` 엔트리포인트와 라이브러리 빌드는 이 TypeScript 6.0.3 기준을 유지합니다.
+
+다만 `openapi-typescript`는 아직 특정 TypeScript 5.x 버전을 요구할 수 있으므로, OpenAPI auto node script만 별도의 npx 임시 실행 환경에서 `openapi-typescript`와 `typescript@5.9.3`을 같이 실행합니다. 이 임시 실행 환경은 라이브러리의 `devDependencies.typescript` 6.0.3을 바꾸지 않고, 사용자의 프로젝트에 설치된 `typescript`나 `openapi-typescript` 버전도 사용하지 않습니다.
+
+기본값은 auto script 실행 시점에만 아래 명령을 생성해서 실행하는 것입니다.
+
+```bash
+npx -y -p openapi-typescript@latest -p typescript@5.9.3 openapi-typescript swagger.json --output ./src/handler/service/@types/ApiTypes.d.ts
+```
+
+따라서 사용법 자체는 바뀌지 않습니다. 기존처럼 auto node script를 호출하면 되고, OpenAPI 타입 생성 단계에서만 격리된 TypeScript 5.9.3 환경이 사용됩니다. auto script를 쓰지 않는 사용자는 `openapi-typescript`나 TypeScript 5.9.3에 전혀 묶이지 않습니다.
+
+필요하면 기본 명령에 사용되는 패키지 버전만 고정할 수 있습니다.
+
+```ts
+generateSwaggerFromFile({
+	inputFile: "./swagger.json",
+	openApiTypescriptPackage: "openapi-typescript@7.0.0",
+	openApiTypescriptTypescriptPackage: "typescript@5.9.3",
+});
+```
+
+### 생성되는 파일
+
+기본 설정은 아래 파일들을 생성합니다.
+
+```txt
+swagger.json
+src/handler/service/@types/ApiTypes.d.ts
+src/handler/service/auto/*Service.ts
+src/handler/service/@types/auto/*Types.ts
+src/handler/service/apiUnionArrays.ts
+```
+
+`apiUnionArrays.ts`는 OpenAPI schema enum뿐 아니라 `query`, `path`, `header`, `cookie` parameter enum도 상수 배열로 생성합니다. 배열 query parameter의 `items.enum`도 처리합니다.
+
+### EventStream 감시
+
+```ts
+connectToSwaggerEventStream({
+	hostname: "localhost",
+	port: 8788,
+	path: "/oauth2/for-local/get-swagger",
+	serviceDir: "./src/handler/service",
+	typesDir: "./src/handler/service/@types",
+	commonServiceFile: "./src/handler/service/rxjsHttpService.ts",
+});
+```
+
+### HTTP 1회 요청
+
+```ts
+await generateSwaggerFromHttp({
+	hostname: "localhost",
+	port: 8788,
+	path: "/oauth2/for-local/get-swagger",
+});
+```
+
+### 로컬 파일에서 생성
+
+```ts
+generateSwaggerFromFile({
+	inputFile: "./swagger.json",
+});
+```
+
+## PRP facade 기반 자동 생성기
+
+`@byeolnaerim/typed-rx-http`는 이제 `@byeolnaerim/pure-reactive-protocol`을 위한 RxJS 파사드와 `webflux-fe-dev-assistant`가 생성한 `prp.json`용 생성기를 제공합니다.
+
+### 생성하기
+
+watcher의 default 엔드포인트는 `localhost:8123`의 `/for-local/get-prp`로 설정되어 있습니다.
+
+```bash
+npx typed-rx-http-prp-watch
+```
+
+일회성(one-shot) HTTP 및 파일 모드도 사용
+
+```bash
+node node_modules/@byeolnaerim/typed-rx-http/auto-node-script/prp/generatePrp.cjs --http
+node node_modules/@byeolnaerim/typed-rx-http/auto-node-script/prp/generate 라p.cjs --file
+```
+
+생성된 결과물은 다음과 같습니다:
+
+- 완전한 타입이 지정된 라우트/상호작용 맵을 포함하는 `PrpApiTypes.ts`
+- 컨트롤러별로 그룹화된 `*PrpService.ts` 파일들
+- `@prp/browser.ts` 및 `@prp/node.ts` 연결 헬퍼
+- 협상된 데이터그램 라우트 목록
+
+### 브라우저 / Next.js Client Component
+
+```ts
+import { configurePrpBrowser } from "@/handler/service/@prp/browser";
+import { get } from "@/handler/service/CountryPrpService";
+
+configurePrpBrowser({
+	url: "https://api.example.com/prp/native",
+	websocketUrl: "wss://api.example.com/prp/native",
+	transport: "auto",
+});
+
+get({ body: { countryId: "KR" } }).subscribe(console.log);
+```
+
+`transport: "auto"` 설정은 먼저 네이티브 WebTransport를 시도하고, 실패 시 WebSocket으로 전환(fallback)합니다. 라우팅된 데이터그램은 선택된 물리적 전송 수단(carrier)이 실제 'best-effort' 데이터그램 전송로를 지원하는 경우에만 협상됩니다.
+
+### Next.js Node 런타임
+
+```ts
+import { configurePrpNode } from "@/handler/service/@prp/node";
+
+configurePrpNode({
+	endpoint: {
+		transport: "tcp",
+		host: "backend.internal",
+		port: 9000,
+		tls: true,
+	},
+});
+```
+
+생성된 서비스 모듈은 플랫폼에 구애받지 않으며, 브라우저와 Node 런타임 모두에서 재사용할 수 있습니다.
+
+---
