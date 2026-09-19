@@ -1,6 +1,6 @@
 {
 	"name": "@byeolnaerim/typed-rx-http",
-	"version": "0.0.4",
+	"version": "0.0.8",
 	"description": "Typed RxJS-based HTTP client with optional Next.js, RSocket, and PRP adapters",
 	"keywords": [
 		"rxjs",
