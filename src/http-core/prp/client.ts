@@ -1,24 +1,17 @@
-import {
-	BehaviorSubject,
-	Observable,
-	from,
-	type ObservableInput,
-} from "rxjs";
+import { ReactiveTransport } from "@byeolnaerim/pure-reactive-protocol";
 import {
 	connectWithRuntime,
 	createRuntime,
 	type ReactiveSession,
-	type ReactiveTransport,
 } from "@byeolnaerim/pure-reactive-protocol/core";
-import {
-	rpcProfile,
-} from "@byeolnaerim/pure-reactive-protocol/profile/rpc";
 import {
 	DATAGRAM_ROUTING_CAPABILITY_ID,
 	DatagramPeer,
 	datagramRoutingProfile,
 } from "@byeolnaerim/pure-reactive-protocol/profile/datagram-routing";
+import { rpcProfile } from "@byeolnaerim/pure-reactive-protocol/profile/rpc";
 import { RxRpcPeer } from "@byeolnaerim/pure-reactive-protocol/rxjs";
+import { BehaviorSubject, Observable, from, type ObservableInput } from "rxjs";
 import type {
 	PrpConnectionStatus,
 	PrpDatagramRoute,
@@ -72,7 +65,9 @@ class PrpConnectionManager {
 	private async connect(reconnecting: boolean): Promise<ConnectedPrp> {
 		if (this.connecting) return this.connecting;
 		this.status$.next(reconnecting ? "RECONNECTING" : "CONNECTING");
-		const datagramRoutes = [...new Set(this.options.datagramRoutes ?? [])].sort();
+		const datagramRoutes = [
+			...new Set(this.options.datagramRoutes ?? []),
+		].sort();
 		const runtime = createRuntime({
 			extensions: [
 				rpcProfile(),
@@ -85,32 +80,38 @@ class PrpConnectionManager {
 			this.options.transportFactory(),
 			runtime,
 			{ origin: "initiator" },
-		).then((session) => {
-			if (this.manuallyClosed) {
-				void session.close("client closed");
-				throw new Error("PRP connection was closed before it completed.");
-			}
-			const connected: ConnectedPrp = {
-				session,
-				rpc: new RxRpcPeer(session),
-				...(session.supports(DATAGRAM_ROUTING_CAPABILITY_ID)
-					? { datagram: new DatagramPeer(session) }
-					: {}),
-			};
-			this.current = connected;
-			this.retry = 0;
-			this.status$.next("CONNECTED");
-			this.unlistenState?.();
-			this.unlistenState = session.onStateChange((state) => {
-				if (state === "detached" || state === "closed") this.handleDisconnected(connected);
+		)
+			.then((session) => {
+				if (this.manuallyClosed) {
+					void session.close("client closed");
+					throw new Error(
+						"PRP connection was closed before it completed.",
+					);
+				}
+				const connected: ConnectedPrp = {
+					session,
+					rpc: new RxRpcPeer(session),
+					...(session.supports(DATAGRAM_ROUTING_CAPABILITY_ID)
+						? { datagram: new DatagramPeer(session) }
+						: {}),
+				};
+				this.current = connected;
+				this.retry = 0;
+				this.status$.next("CONNECTED");
+				this.unlistenState?.();
+				this.unlistenState = session.onStateChange((state) => {
+					if (state === "detached" || state === "closed")
+						this.handleDisconnected(connected);
+				});
+				return connected;
+			})
+			.catch((error) => {
+				this.handleDisconnected(null);
+				throw error;
+			})
+			.finally(() => {
+				this.connecting = null;
 			});
-			return connected;
-		}).catch((error) => {
-			this.handleDisconnected(null);
-			throw error;
-		}).finally(() => {
-			this.connecting = null;
-		});
 		return this.connecting;
 	}
 
@@ -118,7 +119,9 @@ class PrpConnectionManager {
 		if (expected && this.current !== expected) return;
 		this.unlistenState?.();
 		this.unlistenState = null;
-		try { this.current?.rpc.dispose(); } catch {}
+		try {
+			this.current?.rpc.dispose();
+		} catch {}
 		this.current = null;
 		if (this.manuallyClosed) {
 			this.status$.next("CLOSED");
@@ -130,13 +133,21 @@ class PrpConnectionManager {
 
 	private scheduleReconnect(): void {
 		const options = this.options.reconnect ?? {};
-		if (options.enabled === false || this.reconnectTimer || this.connecting || this.current) return;
+		if (
+			options.enabled === false ||
+			this.reconnectTimer ||
+			this.connecting ||
+			this.current
+		)
+			return;
 		const maxRetry = options.maxRetry ?? 8;
 		if (this.retry >= maxRetry) return;
 		const baseDelay = options.baseDelay ?? 500;
 		const maxDelay = options.maxDelay ?? 10_000;
 		const jitter = options.jitter ?? 250;
-		const delay = Math.min(maxDelay, baseDelay * Math.pow(2, this.retry)) + Math.floor(Math.random() * jitter);
+		const delay =
+			Math.min(maxDelay, baseDelay * Math.pow(2, this.retry)) +
+			Math.floor(Math.random() * jitter);
 		this.retry += 1;
 		this.status$.next("RECONNECTING");
 		this.reconnectTimer = setTimeout(() => {
@@ -155,7 +166,9 @@ class PrpConnectionManager {
 		this.unlistenState = null;
 		const current = this.current;
 		this.current = null;
-		try { current?.rpc.dispose(); } catch {}
+		try {
+			current?.rpc.dispose();
+		} catch {}
 		if (current) await current.session.close("client closed");
 		this.status$.next("CLOSED");
 	}
@@ -170,13 +183,20 @@ export class PrpApi<Operations extends PrpOperationsLike = PrpOperationsLike> {
 		this.status$ = this.manager.status$.asObservable();
 	}
 
-	requestResponse<TRoute extends PrpRequestResponseRoute<Operations> & string>(
+	requestResponse<
+		TRoute extends PrpRequestResponseRoute<Operations> & string,
+	>(
 		route: TRoute,
 		request: PrpOperationRequest<Operations, TRoute, "REQUEST_RESPONSE">,
 	): Observable<PrpOperationResponse<Operations, TRoute, "REQUEST_RESPONSE">>;
-	requestResponse<TResponse = unknown>(route: string, request?: unknown): Observable<TResponse>;
+	requestResponse<TResponse = unknown>(
+		route: string,
+		request?: unknown,
+	): Observable<TResponse>;
 	requestResponse(route: string, request?: unknown): Observable<unknown> {
-		return this.withConnection((connected) => connected.rpc.requestResponse(route, request));
+		return this.withConnection((connected) =>
+			connected.rpc.requestResponse(route, request),
+		);
 	}
 
 	fireAndForget<TRoute extends PrpFireAndForgetRoute<Operations> & string>(
@@ -185,36 +205,59 @@ export class PrpApi<Operations extends PrpOperationsLike = PrpOperationsLike> {
 	): Observable<void>;
 	fireAndForget(route: string, request?: unknown): Observable<void>;
 	fireAndForget(route: string, request?: unknown): Observable<void> {
-		return this.withConnection((connected) => connected.rpc.fireAndForget(route, request));
+		return this.withConnection((connected) =>
+			connected.rpc.fireAndForget(route, request),
+		);
 	}
 
 	requestStream<TRoute extends PrpRequestStreamRoute<Operations> & string>(
 		route: TRoute,
 		request: PrpOperationRequest<Operations, TRoute, "REQUEST_STREAM">,
 	): Observable<PrpOperationResponse<Operations, TRoute, "REQUEST_STREAM">>;
-	requestStream<TResponse = unknown>(route: string, request?: unknown): Observable<TResponse>;
+	requestStream<TResponse = unknown>(
+		route: string,
+		request?: unknown,
+	): Observable<TResponse>;
 	requestStream(route: string, request?: unknown): Observable<unknown> {
-		return this.withConnection((connected) => connected.rpc.requestStream(route, request));
+		return this.withConnection((connected) =>
+			connected.rpc.requestStream(route, request),
+		);
 	}
 
 	requestChannel<TRoute extends PrpRequestChannelRoute<Operations> & string>(
 		route: TRoute,
-		request: ObservableInput<PrpOperationRequest<Operations, TRoute, "REQUEST_CHANNEL">>,
+		request: ObservableInput<
+			PrpOperationRequest<Operations, TRoute, "REQUEST_CHANNEL">
+		>,
 	): Observable<PrpOperationResponse<Operations, TRoute, "REQUEST_CHANNEL">>;
-	requestChannel<TResponse = unknown>(route: string, request: ObservableInput<unknown>): Observable<TResponse>;
-	requestChannel(route: string, request: ObservableInput<unknown>): Observable<unknown> {
-		return this.withConnection((connected) => connected.rpc.requestChannel(route, request));
+	requestChannel<TResponse = unknown>(
+		route: string,
+		request: ObservableInput<unknown>,
+	): Observable<TResponse>;
+	requestChannel(
+		route: string,
+		request: ObservableInput<unknown>,
+	): Observable<unknown> {
+		return this.withConnection((connected) =>
+			connected.rpc.requestChannel(route, request),
+		);
 	}
 
 	sendDatagram<TRoute extends PrpDatagramRoute<Operations> & string>(
 		route: TRoute,
-		data: PrpOperationRequest<Operations, TRoute, "DATAGRAM"> extends Uint8Array
+		data: PrpOperationRequest<
+			Operations,
+			TRoute,
+			"DATAGRAM"
+		> extends Uint8Array
 			? PrpOperationRequest<Operations, TRoute, "DATAGRAM">
 			: Uint8Array,
 	): Observable<void>;
 	sendDatagram(route: string, data: Uint8Array): Observable<void>;
 	sendDatagram(route: string, data: Uint8Array): Observable<void> {
-		return this.withConnection((connected) => from(this.requireDatagram(connected).send(route, data)));
+		return this.withConnection((connected) =>
+			from(this.requireDatagram(connected).send(route, data)),
+		);
 	}
 
 	sendLatestDatagram<TRoute extends PrpDatagramRoute<Operations> & string>(
@@ -223,10 +266,14 @@ export class PrpApi<Operations extends PrpOperationsLike = PrpOperationsLike> {
 	): Observable<void>;
 	sendLatestDatagram(route: string, data: Uint8Array): Observable<void>;
 	sendLatestDatagram(route: string, data: Uint8Array): Observable<void> {
-		return this.withConnection((connected) => from(this.requireDatagram(connected).sendLatest(route, data)));
+		return this.withConnection((connected) =>
+			from(this.requireDatagram(connected).sendLatest(route, data)),
+		);
 	}
 
-	datagrams<TRoute extends PrpDatagramRoute<Operations> & string>(route: TRoute): Observable<Uint8Array>;
+	datagrams<TRoute extends PrpDatagramRoute<Operations> & string>(
+		route: TRoute,
+	): Observable<Uint8Array>;
 	datagrams(route: string): Observable<Uint8Array> {
 		return new Observable<Uint8Array>((subscriber) => {
 			let disposeRoute: (() => void) | undefined;
@@ -241,24 +288,39 @@ export class PrpApi<Operations extends PrpOperationsLike = PrpOperationsLike> {
 			};
 			const bind = (): Promise<void> => {
 				if (binding) return binding;
-				binding = this.manager.get().then((connected) => {
-					if (cancelled || connected.session === boundSession) return;
-					unbind();
-					disposeRoute = this.requireDatagram(connected).route(route, ({ data }) => {
-						if (!cancelled) subscriber.next(data);
+				binding = this.manager
+					.get()
+					.then((connected) => {
+						if (cancelled || connected.session === boundSession)
+							return;
+						unbind();
+						disposeRoute = this.requireDatagram(connected).route(
+							route,
+							({ data }) => {
+								if (!cancelled) subscriber.next(data);
+							},
+						);
+						boundSession = connected.session;
+					})
+					.finally(() => {
+						binding = undefined;
 					});
-					boundSession = connected.session;
-				}).finally(() => { binding = undefined; });
 				return binding;
 			};
 
 			const statusSubscription = this.manager.status$.subscribe({
 				next: (status) => {
-					if (status === "CONNECTED") void bind().catch((error) => { if (!cancelled) subscriber.error(error); });
-					else if (status === "CLOSED" || status === "RECONNECTING") unbind();
+					if (status === "CONNECTED")
+						void bind().catch((error) => {
+							if (!cancelled) subscriber.error(error);
+						});
+					else if (status === "CLOSED" || status === "RECONNECTING")
+						unbind();
 				},
 			});
-			void bind().catch((error) => { if (!cancelled) subscriber.error(error); });
+			void bind().catch((error) => {
+				if (!cancelled) subscriber.error(error);
+			});
 
 			return () => {
 				cancelled = true;
@@ -268,16 +330,25 @@ export class PrpApi<Operations extends PrpOperationsLike = PrpOperationsLike> {
 		});
 	}
 
-	close(): Promise<void> { return this.manager.close(); }
+	close(): Promise<void> {
+		return this.manager.close();
+	}
 
-	private withConnection<T>(factory: (connected: ConnectedPrp) => Observable<T>): Observable<T> {
+	private withConnection<T>(
+		factory: (connected: ConnectedPrp) => Observable<T>,
+	): Observable<T> {
 		return new Observable<T>((subscriber) => {
 			let inner: { unsubscribe(): void } | undefined;
 			let cancelled = false;
-			void this.manager.get().then((connected) => {
-				if (cancelled) return;
-				inner = factory(connected).subscribe(subscriber);
-			}).catch((error) => { if (!cancelled) subscriber.error(error); });
+			void this.manager
+				.get()
+				.then((connected) => {
+					if (cancelled) return;
+					inner = factory(connected).subscribe(subscriber);
+				})
+				.catch((error) => {
+					if (!cancelled) subscriber.error(error);
+				});
 			return () => {
 				cancelled = true;
 				inner?.unsubscribe();
@@ -286,20 +357,30 @@ export class PrpApi<Operations extends PrpOperationsLike = PrpOperationsLike> {
 	}
 
 	private requireDatagram(connected: ConnectedPrp): DatagramPeer {
-		if (!connected.datagram) throw new Error("PRP routed datagrams are unavailable on the negotiated transport/session.");
+		if (!connected.datagram)
+			throw new Error(
+				"PRP routed datagrams are unavailable on the negotiated transport/session.",
+			);
 		return connected.datagram;
 	}
 }
 
 let defaultPrpApi: PrpApi<any> | undefined;
 
-export function setDefaultPrpApi<Operations extends PrpOperationsLike>(api: PrpApi<Operations>): PrpApi<Operations> {
+export function setDefaultPrpApi<Operations extends PrpOperationsLike>(
+	api: PrpApi<Operations>,
+): PrpApi<Operations> {
 	defaultPrpApi = api;
 	return api;
 }
 
-export function getDefaultPrpApi<Operations extends PrpOperationsLike = PrpOperationsLike>(): PrpApi<Operations> {
-	if (!defaultPrpApi) throw new Error("Default PRP API is not configured. Call configureDefaultPrpBrowser(), configureDefaultPrpNode(), or setDefaultPrpApi() first.");
+export function getDefaultPrpApi<
+	Operations extends PrpOperationsLike = PrpOperationsLike,
+>(): PrpApi<Operations> {
+	if (!defaultPrpApi)
+		throw new Error(
+			"Default PRP API is not configured. Call configureDefaultPrpBrowser(), configureDefaultPrpNode(), or setDefaultPrpApi() first.",
+		);
 	return defaultPrpApi as PrpApi<Operations>;
 }
 
