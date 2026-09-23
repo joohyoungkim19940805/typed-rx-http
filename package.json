@@ -1,6 +1,6 @@
 {
 	"name": "@byeolnaerim/typed-rx-http",
-	"version": "0.0.8-alpha.1",
+	"version": "0.0.8-alpha.2",
 	"description": "Typed RxJS-based HTTP client with optional Next.js, RSocket, and PRP adapters",
 	"keywords": [
 		"rxjs",
@@ -90,6 +90,21 @@
 			"types": "./dist/prp-node.d.ts",
 			"import": "./dist/prp-node.js",
 			"require": "./dist/prp-node.cjs"
+		},
+		"./prp/rsocket": {
+			"types": "./dist/prp-rsocket.d.ts",
+			"import": "./dist/prp-rsocket.js",
+			"require": "./dist/prp-rsocket.cjs"
+		},
+		"./prp/rsocket/browser": {
+			"types": "./dist/prp-rsocket-browser.d.ts",
+			"import": "./dist/prp-rsocket-browser.js",
+			"require": "./dist/prp-rsocket-browser.cjs"
+		},
+		"./prp/rsocket/node": {
+			"types": "./dist/prp-rsocket-node.d.ts",
+			"import": "./dist/prp-rsocket-node.js",
+			"require": "./dist/prp-rsocket-node.cjs"
 		},
 		"./auto-node-script/prp": {
 			"import": "./auto-node-script/prp/index.mjs",

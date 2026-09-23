@@ -34,6 +34,7 @@ export interface PrpReconnectOptions {
 
 export interface PrpApiOptions {
 	transportFactory: () => ReactiveTransport;
+	sessionFactory?: (transport: ReactiveTransport) => Promise<ReactiveSession>;
 	datagramRoutes?: readonly string[];
 	reconnect?: PrpReconnectOptions;
 }
@@ -65,21 +66,11 @@ class PrpConnectionManager {
 	private async connect(reconnecting: boolean): Promise<ConnectedPrp> {
 		if (this.connecting) return this.connecting;
 		this.status$.next(reconnecting ? "RECONNECTING" : "CONNECTING");
-		const datagramRoutes = [
-			...new Set(this.options.datagramRoutes ?? []),
-		].sort();
-		const runtime = createRuntime({
-			extensions: [
-				rpcProfile(),
-				...(datagramRoutes.length > 0
-					? [datagramRoutingProfile({ routes: datagramRoutes })]
-					: []),
-			],
-		});
-		this.connecting = connectWithRuntime(
-			this.options.transportFactory(),
-			runtime,
-			{ origin: "initiator" },
+		const transport = this.options.transportFactory();
+		this.connecting = (
+			this.options.sessionFactory
+				? this.options.sessionFactory(transport)
+				: this.createNativeSession(transport)
 		)
 			.then((session) => {
 				if (this.manuallyClosed) {
@@ -113,6 +104,25 @@ class PrpConnectionManager {
 				this.connecting = null;
 			});
 		return this.connecting;
+	}
+
+	private createNativeSession(transport: ReactiveTransport): Promise<ReactiveSession> {
+		const datagramRoutes = [
+			...new Set(this.options.datagramRoutes ?? []),
+		].sort();
+		const runtime = createRuntime({
+			extensions: [
+				rpcProfile(),
+				...(datagramRoutes.length > 0
+					? [datagramRoutingProfile({ routes: datagramRoutes })]
+					: []),
+			],
+		});
+		return connectWithRuntime(
+			transport,
+			runtime,
+			{ origin: "initiator" },
+		);
 	}
 
 	private handleDisconnected(expected: ConnectedPrp | null): void {
@@ -379,7 +389,7 @@ export function getDefaultPrpApi<
 >(): PrpApi<Operations> {
 	if (!defaultPrpApi)
 		throw new Error(
-			"Default PRP API is not configured. Call configureDefaultPrpBrowser(), configureDefaultPrpNode(), or setDefaultPrpApi() first.",
+			"Default PRP API is not configured. Call configureDefaultPrpBrowser(), configureDefaultPrpNode(), configureDefaultPrpRSocketBrowser(), configureDefaultPrpRSocketNode(), or setDefaultPrpApi() first.",
 		);
 	return defaultPrpApi as PrpApi<Operations>;
 }
