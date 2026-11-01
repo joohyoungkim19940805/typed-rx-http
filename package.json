@@ -1,6 +1,6 @@
 {
 	"name": "@byeolnaerim/typed-rx-http",
-	"version": "0.0.8-alpha.2",
+	"version": "0.0.8-alpha.3",
 	"description": "Typed RxJS-based HTTP client with optional Next.js, RSocket, and PRP adapters",
 	"keywords": [
 		"rxjs",
@@ -134,7 +134,7 @@
 	},
 	"dependencies": {
 		"rxjs": ">=7",
-		"@byeolnaerim/pure-reactive-protocol": "^0.0.1-alpha1"
+		"@byeolnaerim/pure-reactive-protocol": "^0.0.1-alpha3"
 	},
 	"devDependencies": {
 		"next": "^16.1.6",
