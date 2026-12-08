@@ -32,19 +32,34 @@
 	"types": "./dist/index.d.ts",
 	"exports": {
 		".": {
-			"types": "./dist/index.d.ts",
-			"import": "./dist/index.js",
-			"require": "./dist/index.cjs"
+			"import": {
+				"types": "./dist/index.d.ts",
+				"default": "./dist/index.js"
+			},
+			"require": {
+				"types": "./dist/index.d.cts",
+				"default": "./dist/index.cjs"
+			}
 		},
 		"./next": {
-			"types": "./dist/next.d.ts",
-			"import": "./dist/next.js",
-			"require": "./dist/next.cjs"
+			"import": {
+				"types": "./dist/next.d.ts",
+				"default": "./dist/next.js"
+			},
+			"require": {
+				"types": "./dist/next.d.cts",
+				"default": "./dist/next.cjs"
+			}
 		},
 		"./rsocket": {
-			"types": "./dist/rsocket.d.ts",
-			"import": "./dist/rsocket.js",
-			"require": "./dist/rsocket.cjs"
+			"import": {
+				"types": "./dist/rsocket.d.ts",
+				"default": "./dist/rsocket.js"
+			},
+			"require": {
+				"types": "./dist/rsocket.d.cts",
+				"default": "./dist/rsocket.cjs"
+			}
 		},
 		"./auto-node-script/openapi": {
 			"import": "./auto-node-script/openapi/index.mjs",
@@ -77,34 +92,64 @@
 			"default": "./auto-node-script/asyncapi-rsocket/generateAsyncApiRSocketXxxService.mjs"
 		},
 		"./prp": {
-			"types": "./dist/prp.d.ts",
-			"import": "./dist/prp.js",
-			"require": "./dist/prp.cjs"
+			"import": {
+				"types": "./dist/prp.d.ts",
+				"default": "./dist/prp.js"
+			},
+			"require": {
+				"types": "./dist/prp.d.cts",
+				"default": "./dist/prp.cjs"
+			}
 		},
 		"./prp/browser": {
-			"types": "./dist/prp-browser.d.ts",
-			"import": "./dist/prp-browser.js",
-			"require": "./dist/prp-browser.cjs"
+			"import": {
+				"types": "./dist/prp-browser.d.ts",
+				"default": "./dist/prp-browser.js"
+			},
+			"require": {
+				"types": "./dist/prp-browser.d.cts",
+				"default": "./dist/prp-browser.cjs"
+			}
 		},
 		"./prp/node": {
-			"types": "./dist/prp-node.d.ts",
-			"import": "./dist/prp-node.js",
-			"require": "./dist/prp-node.cjs"
+			"import": {
+				"types": "./dist/prp-node.d.ts",
+				"default": "./dist/prp-node.js"
+			},
+			"require": {
+				"types": "./dist/prp-node.d.cts",
+				"default": "./dist/prp-node.cjs"
+			}
 		},
 		"./prp/rsocket": {
-			"types": "./dist/prp-rsocket.d.ts",
-			"import": "./dist/prp-rsocket.js",
-			"require": "./dist/prp-rsocket.cjs"
+			"import": {
+				"types": "./dist/prp-rsocket.d.ts",
+				"default": "./dist/prp-rsocket.js"
+			},
+			"require": {
+				"types": "./dist/prp-rsocket.d.cts",
+				"default": "./dist/prp-rsocket.cjs"
+			}
 		},
 		"./prp/rsocket/browser": {
-			"types": "./dist/prp-rsocket-browser.d.ts",
-			"import": "./dist/prp-rsocket-browser.js",
-			"require": "./dist/prp-rsocket-browser.cjs"
+			"import": {
+				"types": "./dist/prp-rsocket-browser.d.ts",
+				"default": "./dist/prp-rsocket-browser.js"
+			},
+			"require": {
+				"types": "./dist/prp-rsocket-browser.d.cts",
+				"default": "./dist/prp-rsocket-browser.cjs"
+			}
 		},
 		"./prp/rsocket/node": {
-			"types": "./dist/prp-rsocket-node.d.ts",
-			"import": "./dist/prp-rsocket-node.js",
-			"require": "./dist/prp-rsocket-node.cjs"
+			"import": {
+				"types": "./dist/prp-rsocket-node.d.ts",
+				"default": "./dist/prp-rsocket-node.js"
+			},
+			"require": {
+				"types": "./dist/prp-rsocket-node.d.cts",
+				"default": "./dist/prp-rsocket-node.cjs"
+			}
 		},
 		"./auto-node-script/prp": {
 			"import": "./auto-node-script/prp/index.mjs",
@@ -129,6 +174,8 @@
 	],
 	"scripts": {
 		"build": "tsup",
+		"pretest": "npm run build",
+		"test": "node --test",
 		"dev": "tsup --watch",
 		"prepack": "npm run build"
 	},

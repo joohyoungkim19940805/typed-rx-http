@@ -11,7 +11,7 @@ import {
 } from "rxjs";
 import { fromFetch } from "rxjs/fetch";
 
-import type { HeaderStore } from "./headers";
+import { normalizeBodyAndHeaders, type HeaderStore } from "./headers";
 import { ndjsonStream } from "./ndjson";
 import type { OpenApiPathsLike, ServiceArguments } from "./types";
 import { HttpResponseError } from "./types";
@@ -63,22 +63,6 @@ const parseErrorBody = async (res: Response) => {
 	}
 };
 
-const normalizeBodyAndHeaders = (
-	body: any,
-	headers: Record<string, string>,
-) => {
-	// FormData면 Content-Type 제거(브라우저 boundary 자동)
-	if (typeof FormData !== "undefined" && body instanceof FormData) {
-		const next = { ...headers };
-		delete next["Content-Type"];
-		return { body, headers: next };
-	}
-
-	if (body != null) {
-		return { body: JSON.stringify(body), headers };
-	}
-	return { body, headers };
-};
 
 export const createHttpClient = <Paths extends OpenApiPathsLike>(
 	opts: HttpClientOptions,

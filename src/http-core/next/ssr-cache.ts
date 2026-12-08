@@ -6,6 +6,7 @@ import type {
 	ServiceArguments,
 } from "../types";
 import { HttpResponseError } from "../types";
+import { normalizeBodyAndHeaders } from "../headers";
 import {
 	joinUrl,
 	replacePathVariable,
@@ -13,18 +14,6 @@ import {
 	toQueryString,
 } from "../utils";
 
-const normalizeBodyAndHeaders = (
-	body: any,
-	headers: Record<string, string>,
-) => {
-	if (typeof FormData !== "undefined" && body instanceof FormData) {
-		const next = { ...headers };
-		delete next["Content-Type"];
-		return { body, headers: next };
-	}
-	if (body != null) return { body: JSON.stringify(body), headers };
-	return { body, headers };
-};
 
 const parseErrorBody = async (res: Response) => {
 	try {

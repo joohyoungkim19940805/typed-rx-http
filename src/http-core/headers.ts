@@ -35,3 +35,15 @@ export const createHeaderStore = (
 		},
 	};
 };
+
+export function normalizeBodyAndHeaders(body: unknown, headers: Record<string, string>) {
+	const normalized = new Headers();
+	for (const [name, value] of Object.entries(headers)) normalized.set(name, value);
+	if (body == null) return { body, headers: normalized };
+	if (typeof FormData !== "undefined" && body instanceof FormData) {
+		normalized.delete("Content-Type");
+		return { body, headers: normalized };
+	}
+	if (!normalized.has("Content-Type")) normalized.set("Content-Type", "application/json");
+	return { body: JSON.stringify(body), headers: normalized };
+}

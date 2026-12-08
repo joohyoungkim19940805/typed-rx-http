@@ -203,6 +203,11 @@ function schemaToType(schema, typeRefs) {
 		return "unknown";
 	}
 
+	if (Object.hasOwn(schema, "const")) return JSON.stringify(schema.const);
+	if (Array.isArray(schema.type)) {
+		return schema.type.map(type => schemaToType({ ...schema, type }, typeRefs)).join(" | ");
+	}
+
 	if (Array.isArray(schema.oneOf) && schema.oneOf.length > 0) {
 		return applyNullable(
 			schema.oneOf
@@ -387,8 +392,8 @@ function getSuccessResponseInfo(operation) {
 	}
 
 	const successStatusCodes = Object.keys(operation.responses)
-		.filter((statusCode) => /^2\d\d$/.test(statusCode))
-		.sort((a, b) => Number(a) - Number(b));
+		.filter((statusCode) => /^2(?:\d\d|XX)$/.test(statusCode))
+		.sort();
 
 	if (successStatusCodes.length === 0) {
 		return null;
@@ -487,6 +492,7 @@ function resolveResponseType({ responseInfo, typeRefs }) {
 }
 
 function buildFunctionCode({
+	functionName,
 	urlPath,
 	method,
 	responseType,
@@ -519,7 +525,6 @@ function buildFunctionCode({
 		objectFields.push(`     body,`);
 	}
 
-	const functionName = buildFunctionName(urlPath, method);
 	const callerName = useCallApiStream ? "callApiStream" : "callApi";
 
 	const headerLines = [];
@@ -698,100 +703,94 @@ function generateSwaggerServices({
 		a.localeCompare(b),
 	);
 
+	const supportedMethods = new Set(["get", "post", "put", "delete", "patch", "options", "head", "trace"]);
+	const operations = [];
+	const reservedNames = new Map();
 	for (const urlPath of sortedPaths) {
 		const pathItem = swaggerData.paths[urlPath];
 		if (!pathItem || typeof pathItem !== "object") continue;
-
-		const methods = Object.keys(pathItem)
-			.filter((method) =>
-				[
-					"get",
-					"post",
-					"put",
-					"delete",
-					"patch",
-					"options",
-					"head",
-				].includes(method.toLowerCase()),
-			)
-			.sort((a, b) => a.localeCompare(b));
-
-		for (const method of methods) {
+		const serviceFileName = getServiceFileName(urlPath);
+		if (!reservedNames.has(serviceFileName)) reservedNames.set(serviceFileName, new Set());
+		for (const method of Object.keys(pathItem).sort()) {
 			const operation = pathItem[method];
-			if (!operation || typeof operation !== "object") continue;
-
-			const serviceFileName = getServiceFileName(urlPath);
-			const serviceBaseName = getServiceBaseName(urlPath);
-			const serviceTypesFileName = getServiceTypesFileName(urlPath);
-
-			if (!serviceMap.has(serviceFileName)) {
-				serviceMap.set(serviceFileName, {
-					serviceBaseName,
-					serviceFileName,
-					serviceTypeFileName: serviceTypesFileName,
-					functionNameSet: new Set(),
-					functionBlocks: [],
-					typeRefs: new Set(),
-					usesCallApiStream: false,
-				});
-			}
-
-			const serviceInfo = serviceMap.get(serviceFileName);
-			const functionName = buildFunctionName(urlPath, method);
-
-			if (serviceInfo.functionNameSet.has(functionName)) {
-				log.warn?.(
-					`[generateSwaggerServices] skipped duplicated function name "${functionName}" in ${serviceFileName} (${method.toUpperCase()} ${urlPath})`,
-				);
-				continue;
-			}
-
-			const requestBodyInfo = getRequestBodyInfo(operation);
-			const responseInfo = getSuccessResponseInfo(operation);
-
-			const bodyType = resolveBodyType({
-				urlPath,
-				method,
-				requestBodyInfo,
-				typeRefs: serviceInfo.typeRefs,
-			});
-
-			const responseType = resolveResponseType({
-				responseInfo,
-				typeRefs: serviceInfo.typeRefs,
-			});
-
-			const useCallApiStream = shouldUseCallApiStream(responseInfo);
-			if (useCallApiStream) {
-				serviceInfo.usesCallApiStream = true;
-			}
-
-			const hasPathParams = hasPathParameters(
-				swaggerData,
-				urlPath,
-				pathItem,
-				operation,
-			);
-			const hasQueryParams = hasQueryParameters(
-				swaggerData,
-				pathItem,
-				operation,
-			);
-
-			const functionCode = buildFunctionCode({
-				urlPath,
-				method,
-				responseType,
-				bodyType,
-				useCallApiStream,
-				hasPathParams,
-				hasQueryParams,
-				requestBodyRequired: Boolean(requestBodyInfo?.required),
-			});
-
-			serviceInfo.functionNameSet.add(functionName);
-			serviceInfo.functionBlocks.push(functionCode);
+			if (!supportedMethods.has(method) || !operation || typeof operation !== "object") continue;
+			const baseName = buildFunctionName(urlPath, method);
+			reservedNames.get(serviceFileName).add(baseName);
+			operations.push({ urlPath, pathItem, method, operation, serviceFileName, baseName });
 		}
+	}
+
+	for (const { urlPath, pathItem, method, operation, serviceFileName, baseName } of operations) {
+		const serviceBaseName = getServiceBaseName(urlPath);
+		const serviceTypesFileName = getServiceTypesFileName(urlPath);
+		if (!serviceMap.has(serviceFileName)) {
+			serviceMap.set(serviceFileName, {
+				serviceBaseName,
+				serviceFileName,
+				serviceTypeFileName: serviceTypesFileName,
+				functionNameSet: new Set(),
+				functionBlocks: [],
+				typeRefs: new Set(),
+				usesCallApiStream: false,
+			});
+		}
+
+		const serviceInfo = serviceMap.get(serviceFileName);
+		let functionName = baseName;
+		if (serviceInfo.functionNameSet.has(functionName)) {
+			const withMethod = baseName + upperFirst(method.toLowerCase());
+			functionName = withMethod;
+			for (let suffix = 2; reservedNames.get(serviceFileName).has(functionName) || serviceInfo.functionNameSet.has(functionName); suffix++) {
+				functionName = withMethod + suffix;
+			}
+		}
+
+		const requestBodyInfo = getRequestBodyInfo(operation);
+		const responseInfo = getSuccessResponseInfo(operation);
+
+		const bodyType = resolveBodyType({
+			urlPath,
+			method,
+			requestBodyInfo,
+			typeRefs: serviceInfo.typeRefs,
+		});
+
+		const responseType = resolveResponseType({
+			responseInfo,
+			typeRefs: serviceInfo.typeRefs,
+		});
+
+		const useCallApiStream = shouldUseCallApiStream(responseInfo);
+		if (useCallApiStream) {
+			serviceInfo.usesCallApiStream = true;
+		}
+
+		const hasPathParams = hasPathParameters(
+			swaggerData,
+			urlPath,
+			pathItem,
+			operation,
+		);
+		const hasQueryParams = hasQueryParameters(
+			swaggerData,
+			pathItem,
+			operation,
+		);
+
+		const functionCode = buildFunctionCode({
+			functionName,
+			urlPath,
+			method,
+			responseType,
+			bodyType,
+			useCallApiStream,
+			hasPathParams,
+			hasQueryParams,
+			requestBodyRequired: Boolean(requestBodyInfo?.required),
+		});
+
+		serviceInfo.functionNameSet.add(functionName);
+		serviceInfo.functionBlocks.push(functionCode);
 	}
 
 	const globalTypeUsage = new Map();
@@ -983,6 +982,7 @@ function escapeReservedIdentifier(name) {
 }
 
 module.exports = {
+	getRelativeImportPath,
 	generateSwaggerServices,
 	getServiceBaseName,
 	getServiceFileName,

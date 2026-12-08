@@ -1,3 +1,4 @@
+const { readRSocketOperations, resolveRef } = require("./readRSocketOperations.cjs");
 const fs = require("fs");
 const path = require("path");
 
@@ -146,43 +147,6 @@ function escapeReservedIdentifier(name) {
 	return name;
 }
 
-function getRefName(ref) {
-	return ref ? ref.split("/").pop() : null;
-}
-
-function resolveRef(ref, asyncapiData) {
-	if (!ref || !ref.startsWith("#/")) {
-		return null;
-	}
-
-	return ref
-		.slice(2)
-		.split("/")
-		.reduce((current, token) => {
-			if (current == null) {
-				return null;
-			}
-
-			return current[token.replace(/~1/g, "/").replace(/~0/g, "~")];
-		}, asyncapiData);
-}
-
-function getMessage(messageRefOrObject, asyncapiData) {
-	if (!messageRefOrObject) return null;
-	if (messageRefOrObject.$ref) {
-		return resolveRef(messageRefOrObject.$ref, asyncapiData);
-	}
-	if (Array.isArray(messageRefOrObject.oneOf) && messageRefOrObject.oneOf.length > 0) {
-		return getMessage(messageRefOrObject.oneOf[0], asyncapiData);
-	}
-	return messageRefOrObject;
-}
-
-function getMessageRSocketMeta(messageRefOrObject, asyncapiData) {
-	const message = getMessage(messageRefOrObject, asyncapiData);
-	return message?.["x-rsocket"] || {};
-}
-
 function getControllerSimpleName(controller) {
 	if (!controller) return null;
 	return String(controller).split(".").pop().split("$").pop();
@@ -211,6 +175,7 @@ function getServiceTypesFileName(entry) {
 }
 
 function getFunctionName(entry) {
+	if (entry.functionName) return entry.functionName;
 	const methodName = entry.method ? String(entry.method) : "";
 	if (methodName) {
 		return escapeReservedIdentifier(lowerFirst(toPascalCase(methodName)));
@@ -225,11 +190,6 @@ function getTypeAliasBase(functionName) {
 
 function isPlainObject(value) {
 	return value !== null && typeof value === "object" && !Array.isArray(value);
-}
-
-function getMessagePayload(messageRefOrObject, asyncapiData) {
-	const message = getMessage(messageRefOrObject, asyncapiData);
-	return message?.payload || null;
 }
 
 function isEmptySchema(schema, asyncapiData) {
@@ -257,41 +217,29 @@ function isEmptySchema(schema, asyncapiData) {
 	return false;
 }
 
-function getInteraction({ publishMessage, subscribeMessage, channel, asyncapiData }) {
-	const publishMeta = getMessageRSocketMeta(publishMessage, asyncapiData);
-	const responseMeta = getMessageRSocketMeta(subscribeMessage, asyncapiData);
-	const isStream = Boolean(channel.subscribe?.["x-rsocket"]?.stream);
-	return publishMeta.interaction || responseMeta.interaction || (isStream ? "requestStream" : "requestResponse");
-}
-
 function getRSocketEntries(asyncapiData) {
-	const channels = asyncapiData.channels || {};
-
-	return Object.entries(channels)
-		.map(([destination, channel]) => {
-			const publishMessage = channel.publish?.message;
-			const subscribeMessage = channel.subscribe?.message;
-			const publishMeta = getMessageRSocketMeta(publishMessage, asyncapiData);
-			const responseMeta = getMessageRSocketMeta(subscribeMessage, asyncapiData);
-			const channelMeta = channel["x-rsocket"] || {};
-			const routeMeta = Array.isArray(channelMeta.routes) ? channelMeta.routes[0] || {} : {};
-			const interaction = getInteraction({ publishMessage, subscribeMessage, channel, asyncapiData });
-			const requestPayload = getMessagePayload(publishMessage, asyncapiData);
-
-			return {
-				destination,
-				interaction,
-				fireAndForget: Boolean(publishMeta.fireAndForget || responseMeta.fireAndForget),
-				controller: publishMeta.controller || responseMeta.controller || routeMeta.controller,
-				method: publishMeta.method || responseMeta.method || routeMeta.method,
-				requestOptional: isEmptySchema(requestPayload, asyncapiData),
-			};
-		})
+	const entries = readRSocketOperations(asyncapiData)
+		.map(({ requests, replies, ...entry }) => ({
+			...entry,
+			requestOptional: requests.every(message => isEmptySchema(message.payload, asyncapiData)),
+		}))
 		.sort((a, b) => {
 			const serviceCompare = getServiceFileName(a).localeCompare(getServiceFileName(b));
 			if (serviceCompare !== 0) return serviceCompare;
-			return getFunctionName(a).localeCompare(getFunctionName(b));
+			return getFunctionName(a).localeCompare(getFunctionName(b)) || a.destination.localeCompare(b.destination);
 		});
+	const namesByService = new Map();
+	for (const entry of entries) {
+		const file = getServiceFileName(entry);
+		if (!namesByService.has(file)) namesByService.set(file, new Set());
+		const used = namesByService.get(file);
+		const base = getFunctionName(entry);
+		let name = base;
+		for (let suffix = 2; used.has(getTypeAliasBase(name)); suffix++) name = base + suffix;
+		entry.functionName = name;
+		used.add(getTypeAliasBase(name));
+	}
+	return entries;
 }
 
 function buildFunctionCode(entry) {

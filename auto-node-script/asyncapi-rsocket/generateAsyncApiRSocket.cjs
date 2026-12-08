@@ -1,4 +1,6 @@
+const { readRSocketOperations, resolveRef } = require("./readRSocketOperations.cjs");
 const http = require("http");
+const { parseServerSentEvent, readJsonEvents } = require("../jsonEventStream.cjs");
 const https = require("https");
 const fs = require("fs");
 const path = require("path");
@@ -96,24 +98,7 @@ function toTsIdentifier(value, fallback = "Value") {
 }
 
 function getRefName(ref) {
-	return ref ? ref.split("/").pop() : null;
-}
-
-function resolveRef(ref, asyncapiData) {
-	if (!ref || !ref.startsWith("#/")) {
-		return null;
-	}
-
-	return ref
-		.slice(2)
-		.split("/")
-		.reduce((current, token) => {
-			if (current == null) {
-				return null;
-			}
-
-			return current[token.replace(/~1/g, "/").replace(/~0/g, "~")];
-		}, asyncapiData);
+	return ref ? decodeURIComponent(ref.split("/").pop()).replace(/~1/g, "/").replace(/~0/g, "~") : null;
 }
 
 function getJavaTypeSimpleName(javaType) {
@@ -243,6 +228,11 @@ function schemaToType(schema, context) {
 		return context.schemaNameMap.get(schemaName) || toTsIdentifier(schemaName);
 	}
 
+	if (Object.hasOwn(schema, "const")) return JSON.stringify(schema.const);
+	if (Array.isArray(schema.type)) {
+		return schema.type.map(type => schemaToType({ ...schema, type }, context)).join(" | ");
+	}
+
 	if (Array.isArray(schema.oneOf)) {
 		return schema.oneOf.map((item) => schemaToType(item, context)).join(" | ") || "unknown";
 	}
@@ -264,12 +254,14 @@ function schemaToType(schema, context) {
 	}
 
 	if (schema.type === "array") {
-		return `${schemaToType(schema.items || {}, context)}[]`;
+		return `Array<${schemaToType(schema.items || {}, context)}>`;
 	}
 
 	if (schema.type === "integer" || schema.type === "number") {
 		return "number";
 	}
+
+	if (schema.type === "null") return "null";
 
 	if (schema.type === "boolean") {
 		return "boolean";
@@ -313,6 +305,10 @@ function generateInterface(schemaName, schema, context) {
 		return null;
 	}
 
+	if ((schema.type !== "object" && !schema.properties) || schema.oneOf || schema.anyOf || schema.allOf || schema.$ref || schema.additionalProperties) {
+		return `export type ${typeName} = ${schemaToType(schema, context)};`;
+	}
+
 	const properties = schema.properties || {};
 	const lines = [];
 
@@ -331,40 +327,8 @@ function generateInterface(schemaName, schema, context) {
 	return lines.join("\n");
 }
 
-function getMessagePayloadType(messageRefOrObject, context) {
-	if (!messageRefOrObject) {
-		return "void";
-	}
-
-	if (messageRefOrObject.$ref) {
-		const message = resolveRef(messageRefOrObject.$ref, context.asyncapiData);
-		return getMessagePayloadType(message, context);
-	}
-
-	if (Array.isArray(messageRefOrObject.oneOf)) {
-		return messageRefOrObject.oneOf
-			.map((item) => getMessagePayloadType(item, context))
-			.join(" | ");
-	}
-
-	return schemaToType(messageRefOrObject.payload || {}, context);
-}
-
-function getMessageRSocketMeta(messageRefOrObject, context) {
-	if (!messageRefOrObject) {
-		return {};
-	}
-
-	if (messageRefOrObject.$ref) {
-		const message = resolveRef(messageRefOrObject.$ref, context.asyncapiData);
-		return getMessageRSocketMeta(message, context);
-	}
-
-	if (Array.isArray(messageRefOrObject.oneOf) && messageRefOrObject.oneOf.length > 0) {
-		return getMessageRSocketMeta(messageRefOrObject.oneOf[0], context);
-	}
-
-	return messageRefOrObject["x-rsocket"] || {};
+function payloadType(messages, context) {
+	return [...new Set(messages.map(message => schemaToType(message.payload, context)))].join(" | ") || "void";
 }
 
 function getOperationName(destination) {
@@ -372,39 +336,23 @@ function getOperationName(destination) {
 }
 
 function generateRouteTypes(asyncapiData, context) {
-	const channels = asyncapiData.channels || {};
-	const routeEntries = Object.entries(channels).map(([destination, channel]) => {
-		const publishMessage = channel.publish?.message;
-		const subscribeMessage = channel.subscribe?.message;
-		const publishMeta = getMessageRSocketMeta(publishMessage, context);
-		const responseMeta = getMessageRSocketMeta(subscribeMessage, context);
-		const channelMeta = channel["x-rsocket"] || {};
-		const routeMeta = Array.isArray(channelMeta.routes) ? channelMeta.routes[0] || {} : {};
-		const isStream = Boolean(channel.subscribe?.["x-rsocket"]?.stream);
-		const interaction = publishMeta.interaction || responseMeta.interaction || (isStream ? "requestStream" : "requestResponse");
-		const fireAndForget = Boolean(publishMeta.fireAndForget || responseMeta.fireAndForget);
-
+	const usedNames = new Set();
+	const routeEntries = readRSocketOperations(asyncapiData).map(entry => {
+		const base = getOperationName(entry.destination);
+		let operationName = base;
+		for (let suffix = 2; usedNames.has(operationName); suffix++) operationName = base + suffix;
+		usedNames.add(operationName);
 		return {
-			destination,
-			operationName: getOperationName(destination),
-			interaction,
-			fireAndForget,
-			requestType: getMessagePayloadType(publishMessage, context),
-			responseType: fireAndForget ? "void" : getMessagePayloadType(subscribeMessage, context),
-			controller: publishMeta.controller || responseMeta.controller || routeMeta.controller,
-			method: publishMeta.method || responseMeta.method || routeMeta.method,
+			...entry,
+			operationName,
+			requestType: payloadType(entry.requests, context),
+			responseType: entry.fireAndForget ? "void" : payloadType(entry.replies, context),
 		};
 	});
 
 	const lines = [];
 
-	if (routeEntries.length === 0) {
-		lines.push("export type AsyncApiRSocketRoute = never;");
-		lines.push("export interface AsyncApiRSocketOperations {}");
-		return lines.join("\n");
-	}
-
-	lines.push("export type AsyncApiRSocketRoute =");
+	lines.push(routeEntries.length ? "export type AsyncApiRSocketRoute =" : "export type AsyncApiRSocketRoute = never;");
 	routeEntries.forEach((entry, index) => {
 		const terminator = index === routeEntries.length - 1 ? ";" : "";
 		lines.push(`\t| ${JSON.stringify(entry.destination)}${terminator}`);
@@ -560,31 +508,9 @@ function writeAsyncApiTypes(asyncapiData, rawOptions = {}) {
 		options.log.log?.("AsyncAPI RSocket TypeScript types generated successfully.");
 	} catch (err) {
 		options.log.error?.("Failed to generate AsyncAPI RSocket TypeScript types:", err.message);
+		throw err;
 	}
 }
-
-function parseServerSentEvent(event, log = console) {
-	const lines = event.split("\n");
-	let data = "";
-
-	lines.forEach((line) => {
-		if (line.startsWith("data:")) {
-			data += line.slice(5).trim();
-		}
-	});
-
-	if (!data) {
-		return null;
-	}
-
-	try {
-		return JSON.parse(data);
-	} catch (err) {
-		log.error?.("Failed to parse JSON data:", err.message, "\nRaw Data:", data);
-		return null;
-	}
-}
-
 
 function parseJsonResponseText(text, log = console) {
 	try {
@@ -689,12 +615,12 @@ function connectToAsyncApiRSocketEventStream(rawOptions = {}) {
 	ensureDirSync(options.typesDir);
 	ensureDirSync(options.serviceDir);
 
-	let eventBuffer = "";
+	let closed = false;
 	let reconnectTimeout = null;
 	let req = null;
 
 	function scheduleReconnect() {
-		if (reconnectTimeout) {
+		if (closed || reconnectTimeout) {
 			return;
 		}
 		options.log.log?.(`Scheduling reconnect in ${options.reconnectDelayMs / 1000} seconds...`);
@@ -717,29 +643,15 @@ function connectToAsyncApiRSocketEventStream(rawOptions = {}) {
 				}
 
 				options.log.log?.("Connected to AsyncAPI RSocket EventStream.");
-				eventBuffer = "";
 				res.setEncoding("utf8");
 
-				res.on("data", (chunk) => {
-					eventBuffer += chunk;
-					let boundary = eventBuffer.indexOf("\n\n");
-					while (boundary !== -1) {
-						const event = eventBuffer.slice(0, boundary);
-						eventBuffer = eventBuffer.slice(boundary + 2);
-
-						const parsedData = parseServerSentEvent(event, options.log);
-						if (parsedData) {
-							options.log.log?.("Received updated AsyncAPI RSocket JSON.");
-							try {
-								handleAsyncApiRSocketData(parsedData, options);
-							} catch (err) {
-								options.log.error?.("Failed to process AsyncAPI RSocket JSON:", err.message);
-							}
-						}
-
-						boundary = eventBuffer.indexOf("\n\n");
+				res.on("data", readJsonEvents(document => {
+					try {
+						handleAsyncApiRSocketData(document, options);
+					} catch (err) {
+						options.log.error?.("Failed to process document:", err.message);
 					}
-				});
+				}, options.log));
 
 				res.on("end", () => {
 					options.log.log?.("AsyncAPI RSocket EventStream connection closed by server.");
@@ -773,6 +685,7 @@ function connectToAsyncApiRSocketEventStream(rawOptions = {}) {
 
 	return {
 		close() {
+			closed = true;
 			if (reconnectTimeout) {
 				clearTimeout(reconnectTimeout);
 				reconnectTimeout = null;

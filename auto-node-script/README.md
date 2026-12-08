@@ -68,6 +68,8 @@ generateSwaggerFromFile({
 
 ## AsyncAPI RSocket
 
+The file, HTTP and EventStream generators accept AsyncAPI 2.6 and 3.1 JSON. For 3.1 documents they use the channel address for routing and the operation’s request and reply message references for payload types. WebFlux FE Dev’s `x-rsocket` metadata selects the Mono or stream service.
+
 `rsoketCommonService.ts` is user-owned. This package only imports it from generated service files.
 
 ### EventStream watcher
