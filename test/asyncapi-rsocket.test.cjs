@@ -67,3 +67,18 @@ test("SSE handles CRLF split across chunks and multiple documents", () => {
 	for (const chunk of ['data: {\r', '\ndata: "asyncapi":"2.6.0"}\r\n\r', '\ndata: {"asyncapi":"3.1.0"}\n\n']) read(chunk);
 	assert.deepEqual(docs, [{asyncapi:"2.6.0"}, {asyncapi:"3.1.0"}]);
 });
+
+test("a channel service accepts an input stream and imports the channel adapter", t => {
+	const dir = mkdtempSync(path.join(os.tmpdir(), "typed-channel-"));
+	t.after(() => rmSync(dir, {recursive:true, force:true}));
+	const request = {...components.messages.query, "x-rsocket":{controller:"Books",method:"search",interaction:"requestChannel"}};
+	for (const base of [legacy, modern]) {
+		const doc = {...base, components:{messages:{...components.messages,query:request}}};
+		generateAsyncApiRSocketServices({asyncapiData:doc,serviceDir:dir,typesDir:path.join(dir,"types"),
+			typesFile:path.join(dir,"types/AsyncApiTypes.ts"),commonRSocketServiceFile:path.join(dir,"common.ts"),log:{}});
+		const service = readFileSync(path.join(dir,"BooksRSocketService.ts"),"utf8");
+		assert.match(service, /body: RSocketChannelInput<SearchRequest>/);
+		assert.match(service, /return callRSocketChannel<"books.search">/);
+		assert.doesNotMatch(service, /callRSocketStream/);
+	}
+});

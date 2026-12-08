@@ -46,7 +46,81 @@ export interface RSocketSubscription {
 	cancel(): void;
 }
 
+export type RSocketChannelInput<T> = Iterable<T> | AsyncIterable<T>;
+
+interface PayloadSubscriber<Data> {
+	onNext(payload: RSocketPayload<Data>): void;
+	onComplete(): void;
+	onError(error: unknown): void;
+	onSubscribe(subscription: RSocketSubscription): void;
+}
+
+interface PayloadPublisher<Data> {
+	subscribe(observer: PayloadSubscriber<Data>): void;
+}
+
+// Adapt a pull-based source to the request-N protocol. Only the opening frame carries routing metadata.
+function channelPayloads<T>(source: RSocketChannelInput<T>, codec: RSocketJsonCodec, metadata: Buffer, fail: (error: unknown) => void) {
+	const iterator = Symbol.asyncIterator in Object(source)
+		? (source as AsyncIterable<T>)[Symbol.asyncIterator]()
+		: (source as Iterable<T>)[Symbol.iterator]();
+	let stopped = false;
+	function cancel() {
+		if (stopped) return;
+		stopped = true;
+		void Promise.resolve().then(() => iterator.return?.()).catch(() => {});
+	}
+	return {
+		cancel,
+		subscribe(sink: PayloadSubscriber<Buffer>) {
+			let demand = 0;
+			let draining = false;
+			let first = true;
+			let pending: IteratorResult<T> | undefined;
+			async function drain() {
+				if (draining || stopped) return;
+				draining = true;
+				try {
+					while (!stopped) {
+						// Look ahead by one to signal completion when demand equals the input size.
+						pending ??= await iterator.next();
+						if (stopped) return;
+						if (pending.done) {
+							if (first) sink.onNext({metadata, data: Buffer.alloc(0)});
+							stopped = true;
+							sink.onComplete();
+							return;
+						}
+						if (demand === 0) return;
+						demand--;
+						const data = codec.encode(pending.value);
+						pending = undefined;
+						sink.onNext(first ? {data, metadata} : {data});
+						first = false;
+					}
+				} catch (error) {
+					if (!stopped) {
+						cancel();
+						if (!first) sink.onError(error);
+						fail(error);
+					}
+				} finally {
+					draining = false;
+				}
+			}
+			sink.onSubscribe({
+				request(n) {
+					demand += n;
+					void drain();
+				},
+				cancel,
+			});
+		},
+	};
+}
+
 export interface ReactiveSocketLike<Data = Buffer> {
+	requestChannel?(input: PayloadPublisher<Data>): PayloadPublisher<Data>;
 	requestStream(payload: RSocketPayload<Data>): {
 		subscribe(observer: {
 			onComplete?: () => void;
@@ -141,6 +215,9 @@ export type RSocketRoutesByInteraction<
 
 export type RSocketStreamRoute<Operations extends RSocketOperationsLike> =
 	RSocketRoutesByInteraction<Operations, "requestStream">;
+
+export type RSocketChannelRoute<Operations extends RSocketOperationsLike> =
+	RSocketRoutesByInteraction<Operations, "requestChannel">;
 
 export type RSocketMonoRoute<Operations extends RSocketOperationsLike> =
 	RSocketRoutesByInteraction<Operations, "requestResponse">;
@@ -428,6 +505,35 @@ export class RSocketApi<
 					subscription?.cancel();
 				} catch {}
 			};
+		});
+	}
+
+	channel<TRoute extends RSocketChannelRoute<Operations> & RSocketRoute<Operations>>(
+		route: TRoute, input: RSocketChannelInput<RSocketOperationRequest<Operations, TRoute>>,
+	): Observable<RSocketOperationResponse<Operations, TRoute>> {
+		return new Observable(subscriber => {
+			let response: RSocketSubscription | undefined;
+			let stopInput: (() => void) | undefined;
+			this.withSocket(rs => {
+				if (subscriber.closed) return;
+				if (!rs.requestChannel) throw new Error("RSocket transport does not support requestChannel");
+				const requests = channelPayloads(input, this.codec, this.meta(route), error => subscriber.error(error));
+				stopInput = requests.cancel;
+				rs.requestChannel(requests).subscribe({
+					onSubscribe: subscription => {
+						response = subscription;
+						if (subscriber.closed) subscription.cancel();
+						else subscription.request(this.maxRequest);
+					},
+					onNext: payload => {
+						try { subscriber.next(this.codec.decode(payload.data) as RSocketOperationResponse<Operations, TRoute>); }
+						catch (error) { subscriber.error(error); }
+					},
+					onError: error => { response = undefined; subscriber.error(error); },
+					onComplete: () => { response = undefined; subscriber.complete(); },
+				});
+			}).catch(error => subscriber.error(error));
+			return () => { stopInput?.(); response?.cancel(); };
 		});
 	}
 

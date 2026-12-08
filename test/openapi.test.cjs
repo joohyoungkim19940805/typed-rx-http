@@ -34,3 +34,22 @@ test("file generation returns only after writing the services, and propagates ty
 	assert.ok(existsSync(path.join(dir, "ApiBooksService.ts")));
 	assert.throws(() => generateSwaggerFromFile({...options, openApiTypescriptCommand: 'node -e "process.exit(1)"'}));
 });
+
+test("negotiated media generate distinct typed functions with explicit Accept headers", t => {
+	const dir = mkdtempSync(path.join(os.tmpdir(), "typed-negotiation-"));
+	t.after(() => rmSync(dir, {recursive:true, force:true}));
+	const content = {
+		"text/plain":{schema:{type:"string"}}, "application/json":{schema:{type:"integer"}},
+		"text/event-stream":{itemSchema:{type:"object",properties:{data:{type:"string",contentMediaType:"application/json",contentSchema:{type:"boolean"}}}}},
+	};
+	const doc = {openapi:"3.2.1", paths:{"/books/choice":{get:{responses:{"200":{content}}}}}};
+	generateSwaggerServices({swaggerData:doc,serviceDir:dir,typesDir:path.join(dir,"types"),
+		typesFile:path.join(dir,"types/ApiTypes.d.ts"),commonServiceFile:path.join(dir,"http.ts"),log:{}});
+	const service = readFileSync(path.join(dir,"BooksChoiceService.ts"),"utf8");
+	assert.match(service, /export const get =/);
+	assert.match(service, /export const getAsTextPlain =/);
+	assert.match(service, /Accept: "application\/json"/);
+	assert.match(service, /Accept: "text\/plain"/);
+	assert.match(service, /callApiStream<boolean>/);
+	assert.match(service, /streamDataFormat: "json"/);
+});

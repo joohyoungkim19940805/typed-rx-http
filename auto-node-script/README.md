@@ -72,6 +72,19 @@ The file, HTTP and EventStream generators accept AsyncAPI 2.6 and 3.1 JSON. For 
 
 `rsoketCommonService.ts` is user-owned. This package only imports it from generated service files.
 
+When the document includes a `requestChannel` operation, the generated service imports `callRSocketChannel` from the same common adapter. Bind it to the authenticated `RSocketApi` instance used by that adapter:
+
+```ts
+import type { RSocketChannelInput } from "@byeolnaerim/typed-rx-http/rsocket";
+import type { AsyncApiRSocketChannelRoute, AsyncApiRSocketRequest } from "./@types/AsyncApiTypes";
+
+export const callRSocketChannel = <T extends AsyncApiRSocketChannelRoute>(
+    route: T, body: RSocketChannelInput<AsyncApiRSocketRequest<T>>,
+) => api.channel(route, body);
+```
+
+The input is an `Iterable` or `AsyncIterable` of payloads. The returned RxJS `Observable` emits the replies. Existing mono and stream routes keep their existing adapter imports.
+
 ### EventStream watcher
 
 ```js

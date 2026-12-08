@@ -31,6 +31,9 @@ export interface ServiceArguments<
 	/** response.ok 여부와 상관없이 Response를 직접 파싱하고 싶을 때 */
 	resultInterceptor?: (response: Response) => Promise<R>;
 
+	/** Encoding of SSE data fields, as declared by the operation. */
+	streamDataFormat?: "text" | "json";
+
 	/** per-request headers */
 	headers?: Readonly<Record<string, string>>;
 }

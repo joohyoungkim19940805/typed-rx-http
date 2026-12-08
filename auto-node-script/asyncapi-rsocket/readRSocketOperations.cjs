@@ -76,7 +76,7 @@ function readRSocketOperations(document) {
 			destination, requests, replies,
 			controller: request.controller || reply.controller || meta.controller,
 			method: request.method || reply.method || meta.method,
-			interaction: request.interaction || reply.interaction || (stream ? "requestStream" : "requestResponse"),
+			interaction: request.interaction || reply.interaction || meta.interaction || (stream ? "requestStream" : "requestResponse"),
 			fireAndForget: Boolean(request.fireAndForget || reply.fireAndForget),
 		};
 	});

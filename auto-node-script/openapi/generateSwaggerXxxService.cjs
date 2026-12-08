@@ -386,42 +386,30 @@ function getParametersByIn(swaggerData, pathItem, operation, parameterIn) {
 	);
 }
 
-function getSuccessResponseInfo(operation) {
-	if (!operation || !operation.responses) {
-		return null;
-	}
-
-	const successStatusCodes = Object.keys(operation.responses)
-		.filter((statusCode) => /^2(?:\d\d|XX)$/.test(statusCode))
-		.sort();
-
-	if (successStatusCodes.length === 0) {
-		return null;
-	}
-
-	for (const statusCode of successStatusCodes) {
-		const response = operation.responses[statusCode];
-		if (!response) continue;
-
-		if (!response.content) {
-			return {
-				statusCode,
-				contentType: null,
-				schema: null,
-			};
+function getSuccessRepresentations(operation, doc) {
+	const responses = operation?.responses || {};
+	const statusCode = Object.keys(responses).filter(key => /^2(?:\d\d|XX)$/.test(key)).sort()[0];
+	const response = responses[statusCode];
+	if (!response?.content) return [{statusCode, schema: null}];
+	const preferred = getPreferredContent(response.content)?.contentType;
+	const types = Object.keys(response.content);
+	if (!types.length) return [{statusCode, schema: null}];
+	return [preferred, ...types.filter(type => type !== preferred)].filter(Boolean).map(contentType => {
+		const media = response.content[contentType];
+		let schema = media.schema;
+		let streamDataFormat;
+		const mime = contentType.split(";")[0].toLowerCase();
+		if (mime === "text/event-stream") {
+			let event = media.itemSchema;
+			if (event?.$ref) event = doc.components?.schemas?.[getSchemaRefName(event.$ref)];
+			const data = event?.properties?.data;
+			schema = data?.contentSchema ?? data ?? schema?.items ?? schema ?? {type:"string"};
+			streamDataFormat = data?.contentMediaType?.includes("json") || (!data && schema.type !== "string") ? "json" : "text";
+		} else if (mime === "application/x-ndjson") {
+			schema = media.itemSchema ?? schema?.items ?? schema;
 		}
-
-		const preferred = getPreferredContent(response.content);
-		if (preferred) {
-			return {
-				statusCode,
-				contentType: preferred.contentType,
-				schema: preferred.schema || null,
-			};
-		}
-	}
-
-	return null;
+		return {statusCode, contentType, schema, streamDataFormat, accept: media["x-webflux-accept"]};
+	});
 }
 
 function hasPathParameters(swaggerData, urlPath, pathItem, operation) {
@@ -492,6 +480,8 @@ function resolveResponseType({ responseInfo, typeRefs }) {
 }
 
 function buildFunctionCode({
+	accept,
+	streamDataFormat,
 	functionName,
 	urlPath,
 	method,
@@ -504,6 +494,8 @@ function buildFunctionCode({
 }) {
 	const argEntries = [];
 	const objectFields = [];
+	if (accept) objectFields.push(`       headers: { Accept: ${JSON.stringify(accept)} },`);
+	if (streamDataFormat) objectFields.push(`       streamDataFormat: ${JSON.stringify(streamDataFormat)},`);
 
 	if (hasPathParams) {
 		argEntries.push(
@@ -652,7 +644,7 @@ function generateServiceFileContent({
 
 function shouldUseCallApiStream(responseInfo) {
 	if (!responseInfo || !responseInfo.contentType) return false;
-	return responseInfo.contentType.includes("text/event-stream");
+	return ["text/event-stream", "application/x-ndjson"].includes(responseInfo.contentType.split(";")[0].toLowerCase());
 }
 
 function writeFileIfChanged(filePath, nextContent) {
@@ -736,61 +728,66 @@ function generateSwaggerServices({
 		}
 
 		const serviceInfo = serviceMap.get(serviceFileName);
-		let functionName = baseName;
-		if (serviceInfo.functionNameSet.has(functionName)) {
-			const withMethod = baseName + upperFirst(method.toLowerCase());
-			functionName = withMethod;
-			for (let suffix = 2; reservedNames.get(serviceFileName).has(functionName) || serviceInfo.functionNameSet.has(functionName); suffix++) {
-				functionName = withMethod + suffix;
+		const representations = getSuccessRepresentations(operation, swaggerData);
+		for (const [index, responseInfo] of representations.entries()) {
+			let functionName = index === 0 ? baseName : baseName + "As" + toPascalCase(responseInfo.contentType);
+			const nameTaken = name => serviceInfo.functionNameSet.has(name) || (index !== 0 && reservedNames.get(serviceFileName).has(name));
+			if (nameTaken(functionName)) {
+				const withMethod = functionName + upperFirst(method.toLowerCase());
+				functionName = withMethod;
+				for (let suffix = 2; reservedNames.get(serviceFileName).has(functionName) || serviceInfo.functionNameSet.has(functionName); suffix++) {
+					functionName = withMethod + suffix;
+				}
 			}
+
+			const requestBodyInfo = getRequestBodyInfo(operation);
+
+			const bodyType = resolveBodyType({
+				urlPath,
+				method,
+				requestBodyInfo,
+				typeRefs: serviceInfo.typeRefs,
+			});
+
+			const responseType = resolveResponseType({
+				responseInfo,
+				typeRefs: serviceInfo.typeRefs,
+			});
+
+			const useCallApiStream = shouldUseCallApiStream(responseInfo);
+			if (useCallApiStream) {
+				serviceInfo.usesCallApiStream = true;
+			}
+
+			const hasPathParams = hasPathParameters(
+				swaggerData,
+				urlPath,
+				pathItem,
+				operation,
+			);
+			const hasQueryParams = hasQueryParameters(
+				swaggerData,
+				pathItem,
+				operation,
+			);
+
+			const functionCode = buildFunctionCode({
+				accept: responseInfo.accept ?? (representations.length > 1 || useCallApiStream ? responseInfo.contentType : undefined),
+				streamDataFormat: responseInfo.streamDataFormat,
+				functionName,
+				urlPath,
+				method,
+				responseType,
+				bodyType,
+				useCallApiStream,
+				hasPathParams,
+				hasQueryParams,
+				requestBodyRequired: Boolean(requestBodyInfo?.required),
+			});
+
+			serviceInfo.functionNameSet.add(functionName);
+			serviceInfo.functionBlocks.push(functionCode);
 		}
-
-		const requestBodyInfo = getRequestBodyInfo(operation);
-		const responseInfo = getSuccessResponseInfo(operation);
-
-		const bodyType = resolveBodyType({
-			urlPath,
-			method,
-			requestBodyInfo,
-			typeRefs: serviceInfo.typeRefs,
-		});
-
-		const responseType = resolveResponseType({
-			responseInfo,
-			typeRefs: serviceInfo.typeRefs,
-		});
-
-		const useCallApiStream = shouldUseCallApiStream(responseInfo);
-		if (useCallApiStream) {
-			serviceInfo.usesCallApiStream = true;
-		}
-
-		const hasPathParams = hasPathParameters(
-			swaggerData,
-			urlPath,
-			pathItem,
-			operation,
-		);
-		const hasQueryParams = hasQueryParameters(
-			swaggerData,
-			pathItem,
-			operation,
-		);
-
-		const functionCode = buildFunctionCode({
-			functionName,
-			urlPath,
-			method,
-			responseType,
-			bodyType,
-			useCallApiStream,
-			hasPathParams,
-			hasQueryParams,
-			requestBodyRequired: Boolean(requestBodyInfo?.required),
-		});
-
-		serviceInfo.functionNameSet.add(functionName);
-		serviceInfo.functionBlocks.push(functionCode);
 	}
 
 	const globalTypeUsage = new Map();

@@ -47,3 +47,8 @@ export function normalizeBodyAndHeaders(body: unknown, headers: Record<string, s
 	if (!normalized.has("Content-Type")) normalized.set("Content-Type", "application/json");
 	return { body: JSON.stringify(body), headers: normalized };
 }
+
+export function readResponseBody(response: Response): Promise<unknown> {
+	const mime = response.headers.get("content-type")?.split(";")[0].trim().toLowerCase();
+	return mime?.startsWith("text/") && mime !== "text/json" ? response.text() : response.json();
+}

@@ -23,3 +23,27 @@ test("HTTP JSON requests advertise the body type and multipart requests retain t
 	data.append("name", "book");
 	assert.match((await post(data, {"content-type":"application/json"})).contentType, /^multipart\/form-data; boundary=/);
 });
+
+test("SSE preserves text fields, split UTF-8 and multiline data, and decodes declared JSON", async t => {
+	const { lastValueFrom, toArray } = require("rxjs");
+	const server = http.createServer((req, res) => {
+		res.writeHead(200, {"content-type":"text/event-stream; charset=utf-8"});
+		const bytes = Buffer.from(req.url === "/text"
+			? ": heartbeat\r\nid: 1\r\ndata: 123\r\ndata: 책\r\n\r\ndata:\n\ndata: unfinished"
+			: 'data: {"name":"book"}\n\n');
+		let index = 0;
+		const timer = setInterval(() => {
+			if (index >= bytes.length) { clearInterval(timer); res.end(); }
+			else res.write(bytes.subarray(index, ++index));
+		}, 1);
+		res.on("close", () => clearInterval(timer));
+	});
+	await new Promise(resolve => server.listen(0, "127.0.0.1", resolve));
+	t.after(() => new Promise(resolve => server.close(resolve)));
+	const {callApiStream} = createHttpClient({baseUrl:"http://127.0.0.1:" + server.address().port});
+	const collect = (url, streamDataFormat) => lastValueFrom(callApiStream({
+		url, method:"get", headers:{Accept:"text/event-stream"}, streamDataFormat,
+	}).pipe(toArray()));
+	assert.deepEqual(await collect("/text", "text"), ["123\n책", ""]);
+	assert.deepEqual(await collect("/json", "json"), [{name:"book"}]);
+});

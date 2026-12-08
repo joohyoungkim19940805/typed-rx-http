@@ -11,7 +11,8 @@ import {
 } from "rxjs";
 import { fromFetch } from "rxjs/fetch";
 
-import { normalizeBodyAndHeaders, type HeaderStore } from "./headers";
+import { readResponseBody, normalizeBodyAndHeaders, type HeaderStore } from "./headers";
+import { sseStream } from "./sse";
 import { ndjsonStream } from "./ndjson";
 import type { OpenApiPathsLike, ServiceArguments } from "./types";
 import { HttpResponseError } from "./types";
@@ -195,7 +196,7 @@ export const createHttpClient = <Paths extends OpenApiPathsLike>(
 							);
 						}
 
-						return from(res.json() as Promise<R>);
+						return from(readResponseBody(res) as Promise<R>);
 					}),
 					catchError((err) => {
 						// 네트워크 에러/런타임 에러
@@ -244,7 +245,7 @@ export const createHttpClient = <Paths extends OpenApiPathsLike>(
 				};
 
 				// 스트리밍이면 Accept 기본값을 NDJSON으로
-				if (!merged["Accept"]) {
+				if (!Object.keys(merged).some(name => name.toLowerCase() === "accept")) {
 					merged["Accept"] = "application/x-ndjson";
 					// 서버가 application/ndjson이면 호출부에서 headers로 오버라이드 가능
 				}
@@ -323,6 +324,9 @@ export const createHttpClient = <Paths extends OpenApiPathsLike>(
 						}
 
 						//  한 줄에 하나씩 RChunk(JSON) 내려온다고 가정
+						if (res.headers.get("content-type")?.split(";")[0].trim().toLowerCase() === "text/event-stream") {
+							return sseStream<RChunk>(res.body, serviceArguments.streamDataFormat);
+						}
 						return ndjsonStream<RChunk>(res.body);
 					}),
 				);

@@ -221,7 +221,7 @@ function getRSocketEntries(asyncapiData) {
 	const entries = readRSocketOperations(asyncapiData)
 		.map(({ requests, replies, ...entry }) => ({
 			...entry,
-			requestOptional: requests.every(message => isEmptySchema(message.payload, asyncapiData)),
+			requestOptional: entry.interaction !== "requestChannel" && requests.every(message => isEmptySchema(message.payload, asyncapiData)),
 		}))
 		.sort((a, b) => {
 			const serviceCompare = getServiceFileName(a).localeCompare(getServiceFileName(b));
@@ -246,15 +246,15 @@ function buildFunctionCode(entry) {
 	const functionName = getFunctionName(entry);
 	const typeAliasBase = getTypeAliasBase(functionName);
 	const requestType = `${typeAliasBase}Request`;
-	const responseType = `${typeAliasBase}Response`;
-	const callerName = entry.interaction === "requestStream" ? "callRSocketStream" : "callRSocketMono";
+	const bodyType = entry.interaction === "requestChannel" ? `RSocketChannelInput<${requestType}>` : requestType;
+	const callerName = entry.interaction === "requestChannel" ? "callRSocketChannel" : entry.interaction === "requestStream" ? "callRSocketStream" : "callRSocketMono";
 	const destinationLiteral = JSON.stringify(entry.destination);
 
 	if (entry.requestOptional) {
 		return `export const ${functionName} = () => {\n\treturn ${callerName}<${destinationLiteral}>(${destinationLiteral});\n};`;
 	}
 
-	return `export const ${functionName} = ({\n\tbody,\n}: {\n\tbody: ${requestType};\n}) => {\n\treturn ${callerName}<${destinationLiteral}>(${destinationLiteral}, body);\n};`;
+	return `export const ${functionName} = ({\n\tbody,\n}: {\n\tbody: ${bodyType};\n}) => {\n\treturn ${callerName}<${destinationLiteral}>(${destinationLiteral}, body);\n};`;
 }
 
 function buildTypesFileContent({ entries, asyncApiTypesImportPath }) {
@@ -278,6 +278,7 @@ function buildServiceFileContent({ entries, serviceFilePath, serviceTypeFilePath
 	const typeNames = [];
 	let usesMono = false;
 	let usesStream = false;
+	let usesChannel = false;
 
 	entries.forEach((entry) => {
 		const functionName = getFunctionName(entry);
@@ -285,7 +286,9 @@ function buildServiceFileContent({ entries, serviceFilePath, serviceTypeFilePath
 		if (!entry.requestOptional) {
 			typeNames.push(`${typeAliasBase}Request`);
 		}
-		if (entry.interaction === "requestStream") {
+		if (entry.interaction === "requestChannel") {
+			usesChannel = true;
+		} else if (entry.interaction === "requestStream") {
 			usesStream = true;
 		} else {
 			usesMono = true;
@@ -296,9 +299,11 @@ function buildServiceFileContent({ entries, serviceFilePath, serviceTypeFilePath
 	const callImports = [];
 	if (usesMono) callImports.push("callRSocketMono");
 	if (usesStream) callImports.push("callRSocketStream");
+	if (usesChannel) callImports.push("callRSocketChannel");
 
 	let content = AUTO_GENERATED_COMMENT;
 	content += "\n";
+	if (usesChannel) content += "import type { RSocketChannelInput } from '@byeolnaerim/typed-rx-http/rsocket';\n";
 	if (uniqueTypeNames.length > 0) {
 		content += `import type { ${uniqueTypeNames.join(", ")} } from '${serviceTypesImportPath}';\n`;
 	}

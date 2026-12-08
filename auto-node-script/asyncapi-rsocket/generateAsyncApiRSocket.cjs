@@ -384,6 +384,7 @@ function generateRouteTypes(asyncapiData, context) {
 	lines.push("export type AsyncApiRSocketResponse<TRoute extends AsyncApiRSocketRoute> = RSocketOperationResponse<AsyncApiRSocketOperations, TRoute>;");
 	lines.push("export type AsyncApiRSocketInteraction<TRoute extends AsyncApiRSocketRoute> = RSocketOperationInteraction<AsyncApiRSocketOperations, TRoute>;");
 	lines.push("export type AsyncApiRSocketStreamRoute = RSocketStreamRoute<AsyncApiRSocketOperations> & AsyncApiRSocketRoute;");
+	lines.push("export type AsyncApiRSocketChannelRoute = RSocketChannelRoute<AsyncApiRSocketOperations> & AsyncApiRSocketRoute;");
 	lines.push("export type AsyncApiRSocketMonoRoute = RSocketMonoRoute<AsyncApiRSocketOperations> & AsyncApiRSocketRoute;");
 
 	return lines.join("\n");
@@ -408,6 +409,7 @@ function generateAsyncApiTypes(asyncapiData, sourceName = ASYNC_API_RSOCKET_FILE
 	lines.push(" */");
 	lines.push("");
 	lines.push("import type {");
+	lines.push("	RSocketChannelRoute,");
 	lines.push("	RSocketMonoRoute,");
 	lines.push("	RSocketOperationInteraction,");
 	lines.push("	RSocketOperationRequest,");

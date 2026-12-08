@@ -6,7 +6,7 @@ import type {
 	ServiceArguments,
 } from "../types";
 import { HttpResponseError } from "../types";
-import { normalizeBodyAndHeaders } from "../headers";
+import { readResponseBody, normalizeBodyAndHeaders } from "../headers";
 import {
 	joinUrl,
 	replacePathVariable,
@@ -127,7 +127,7 @@ export const callApiSsrCache = <
 				);
 			}
 
-			return (await res.json()) as R;
+			return await readResponseBody(res) as R;
 		};
 
 		if (allowDataCache) {
